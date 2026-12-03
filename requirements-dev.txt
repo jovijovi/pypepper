@@ -1,5 +1,5 @@
 build==1.6.1
-coverage==7.17.5
+coverage==7.18.0
 httpx2>=2.16.2
 mkdocs-material>=9.8.2
 mkdocstrings[python]>=1.0.8

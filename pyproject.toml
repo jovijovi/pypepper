@@ -72,7 +72,7 @@ constraint-dependencies = [
 [dependency-groups]
 dev = [
     "build==1.6.1",
-    "coverage==7.17.5",
+    "coverage==7.18.0",
     # Starlette 1.6 TestClient requires httpx2; the httpx fallback warns.
     "httpx2>=2.16.2",
     "mkdocs-material>=9.8.2",
