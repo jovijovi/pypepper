@@ -5,10 +5,18 @@
 ### Breaking
 - **Graceful signal shutdown**: `pypepper.common.system.shutdown()` and `handler()` no longer call `os.abort()` (exit code 134); first signal sets the shutdown flag and raises `SystemExit(0)` so `finally` blocks and `atexit` hooks flush tracing and close logs cleanly outside the signal frame (second signal forces `os._exit(128 + sig)`).
 - **HTTP tracing privacy & OTLP batching**: `TracingMiddleware` no longer records `url.query` by default (opt in via `tracing.recordQuery: true` or `TracingMiddleware(..., record_query=True)`), and OTLP HTTP export now uses `BatchSpanProcessor` by default (set `tracing.otlp.batch: false` for `SimpleSpanProcessor`).
+- **SSE replay isolation**: `Last-Event-ID` replay is now opt-in and isolated by `replay_scope` (`None` by default disables shared replay). Pass `replay_scope` to `sse_stream(...)`, `SSEConnectionManager.connect(...)`, and `SSEConnectionManager.broadcast(..., replay_scope=...)`. Private `BaseSSEHandler.on_connect` welcome events are no longer recorded in replay buffers.
+- **SSE frame validation**: `SSEEvent` and `_serialize_sse_event` now reject CR/LF (`\r`/`\n`) in `event`, `id`, and `comment` with `ValueError` to prevent SSE frame injection.
+- **SSE rate limiter reset**: `SSESecurityManager` replaces `TTLCache` with a monotonic 60s fixed-window counter; tests should call `sse_security.reset_rate_limits()` instead of replacing `_rate_limit_cache`.
 
 ### Added
 - `pypepper.common.system`: `on_shutdown()`, `run_shutdown_hooks()`, `is_shutting_down()`, `get_shutdown_event()`, and `reset_shutdown_state()`.
 - `TracingMiddleware`: extracts incoming W3C `traceparent`/`tracestate` headers via `opentelemetry.propagate.extract`.
+- `SSEConnectionManager.clear_replay_log(scope=None)` and `SSESecurityManager.reset_rate_limits()`.
+
+### Fixed
+- **SSE stream cleanup**: `sse_stream()` now cancels the background `generate_events` task inside `finally` (fixing background task leaks on client `aclose()`), isolates `on_disconnect` failures from `connection_manager.disconnect()`, wakes blocked streams immediately on server-side `disconnect()`, preserves empty `raw_data=""` lines, avoids double-counting replaced `connection_id`s against connection limits, and guards disconnect removal by connection identity so replaced streams cannot evict their replacement.
+- **SSE rate limiting**: fixed-window counter no longer extends the 60s window on every request hit, preventing steady low-rate clients from hitting 429 lockouts.
 
 ### Changed
 - Transitive `dnspython` 2.8.0 → 2.9.2 (uv floor `dnspython>=2.9.2`; 2.9.0 does not close CVE-2026-128089). Closes CVE-2026-114605 and CVE-2026-128089. `pymongo` stays 4.18.3.

@@ -15,17 +15,16 @@ class BaseSSEHandler(ISSEHandler):
 
         :param connection: SSE connection
         """
-        # Send welcome message
-        await connection.send(
-            SSEEvent(
-                data={
-                    "message": "Connected",
-                    "connection_id": connection.connection_id,
-                },
-                event="connect",
-                id=connection.connection_id,
-            )
+        # Send welcome message (private to this connection; never recorded for shared replay)
+        welcome = SSEEvent(
+            data={
+                "message": "Connected",
+                "connection_id": connection.connection_id,
+            },
+            event="connect",
+            id=connection.connection_id,
         )
+        await connection.send(welcome, record=False)
 
     async def on_disconnect(self, connection: ISSEConnection) -> None:
         """

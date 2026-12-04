@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from pypepper.common import system
-from pypepper.common.cache import Cache
 from pypepper.common.config import config
 from pypepper.common.tracing import shutdown as tracing_shutdown
 from pypepper.loader import loader
@@ -45,6 +44,7 @@ def _reset_all_registries() -> None:
     """Reset process-wide registries and singleton state."""
     with connection_manager._lock:
         connection_manager._connections.clear()
+    connection_manager.clear_replay_log()
 
     with channel_manager._lock:
         channel_manager._job_channel.clear()
@@ -56,8 +56,7 @@ def _reset_all_registries() -> None:
 
     _reset_job_store_for_tests()
 
-    with sse_security._rate_limit_lock:
-        sse_security._rate_limit_cache = Cache(maxsize=1000, ttl=60)
+    sse_security.reset_rate_limits()
 
     tracing_shutdown()
     system.reset_shutdown_state()

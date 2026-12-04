@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+import contextlib
+from collections import OrderedDict, deque
 from collections.abc import MutableMapping
 from threading import Lock
-from typing import Any, TypeVar, cast
+from typing import Any, Final, TypeVar, cast
 
 from pypepper.common.config import config
 from pypepper.common.context import Context
@@ -20,6 +21,9 @@ from pypepper.network.http.sse.interfaces import (
 )
 
 T = TypeVar("T")
+
+# Sentinel queued on disconnect to wake a blocked sse_stream consumer promptly.
+_CLOSE_SENTINEL: Final[object] = object()
 
 
 def _sse_config_value(name: str, default: T) -> T:
@@ -39,16 +43,28 @@ class SSEConnection(ISSEConnection):
     def __init__(
         self,
         connection_id: str,
-        queue: asyncio.Queue,
+        queue: asyncio.Queue[Any],
         context: Context | None = None,
         last_event_id: str | None = None,
+        replay_scope: str | None = None,
     ) -> None:
         self.connection_id = connection_id
         self.context = context or Context(context_id=connection_id)
         self.last_event_id = last_event_id
-        self._queue = queue
+        self.replay_scope = replay_scope
+        self._queue: asyncio.Queue[Any] = queue
         self._closed = False
         self._dropped_events = 0
+
+    def _enqueue_close_sentinel(self) -> None:
+        """Push a wake-up sentinel so an awaiting stream exits without waiting for timeout."""
+        try:
+            self._queue.put_nowait(_CLOSE_SENTINEL)
+        except asyncio.QueueFull:
+            with contextlib.suppress(asyncio.QueueEmpty):
+                self._queue.get_nowait()
+            with contextlib.suppress(asyncio.QueueFull):
+                self._queue.put_nowait(_CLOSE_SENTINEL)
 
     @classmethod
     def max_queue_size(cls) -> int:
@@ -59,7 +75,8 @@ class SSEConnection(ISSEConnection):
         Send event to client
 
         :param event: SSE event
-        :param record: When True, events with an ``id`` are stored for Last-Event-ID replay
+        :param record: When True and ``replay_scope`` is set, events with an ``id``
+            are stored in that scope's Last-Event-ID replay buffer
         :return: True if sent successfully, False if dropped
         """
         if self._closed:
@@ -68,8 +85,8 @@ class SSEConnection(ISSEConnection):
         try:
             # Non-blocking mode: drop event if queue is full
             self._queue.put_nowait(event)
-            if record and event.id:
-                connection_manager.record_event(event)
+            if record and event.id and self.replay_scope:
+                connection_manager.record_event(event, scope=self.replay_scope)
             log.request_id(self.connection_id).debug(f"SSE event sent: event={event.event}, id={event.id}")
             return True
 
@@ -84,11 +101,21 @@ class SSEConnection(ISSEConnection):
         """Send heartbeat to keep connection alive"""
         from pypepper.network.http.sse.event import SSEEvent
 
-        await self.send(SSEEvent.ping())
+        await self.send(SSEEvent.ping(), record=False)
+
+    async def receive(self, timeout: float) -> ISSEEvent | None:
+        """Wait up to ``timeout`` seconds for the next event, or ``None`` if closed."""
+        item = await asyncio.wait_for(self._queue.get(), timeout=timeout)
+        if item is _CLOSE_SENTINEL:
+            return None
+        return cast(ISSEEvent, item)
 
     async def disconnect(self) -> None:
         """Disconnect and cleanup resources"""
+        if self._closed:
+            return
         self._closed = True
+        self._enqueue_close_sentinel()
         log.request_id(self.connection_id).info(f"SSE connection closed: {self.connection_id}")
 
     def is_closed(self) -> bool:
@@ -118,12 +145,13 @@ class SSEConnectionManager(ISSEConnectionManager):
     DEFAULT_MAX_CONNECTIONS = 100
     DEFAULT_MAX_CONNECTIONS_PER_IP = 5
     EVENT_LOG_MAX = 128
+    EVENT_SCOPE_MAX = 256
 
     _instance: SSEConnectionManager | None = None
     _init_lock = Lock()
     _lock: Lock
     _connections: MutableMapping[str, SSEConnection]
-    _event_log: deque[ISSEEvent]
+    _event_logs: OrderedDict[str, deque[ISSEEvent]]
 
     def __new__(cls) -> SSEConnectionManager:
         with cls._init_lock:
@@ -131,24 +159,37 @@ class SSEConnectionManager(ISSEConnectionManager):
                 inst = super().__new__(cls)
                 inst._lock = Lock()
                 inst._connections = {}
-                inst._event_log = deque(maxlen=cls.EVENT_LOG_MAX)
+                inst._event_logs = OrderedDict()
                 cls._instance = inst
             return cls._instance
 
     def __init__(self) -> None:
         pass
 
-    def record_event(self, event: ISSEEvent) -> None:
-        """Remember an event with an id for Last-Event-ID replay."""
-        if not event.id:
+    def record_event(self, event: ISSEEvent, *, scope: str) -> None:
+        """Remember an event with an id inside the isolated ``scope`` replay ring."""
+        if not event.id or not scope:
             return
         with self._lock:
-            self._event_log.append(event)
+            bucket = self._event_logs.get(scope)
+            if bucket is None:
+                while len(self._event_logs) >= self.EVENT_SCOPE_MAX:
+                    self._event_logs.popitem(last=False)
+                bucket = deque(maxlen=self.EVENT_LOG_MAX)
+                self._event_logs[scope] = bucket
+            else:
+                self._event_logs.move_to_end(scope)
+            bucket.append(event)
 
-    def events_after(self, last_event_id: str) -> list[ISSEEvent]:
-        """Events strictly after ``last_event_id``, or empty if that id is not in the log."""
+    def events_after(self, last_event_id: str, *, scope: str) -> list[ISSEEvent]:
+        """Events strictly after ``last_event_id`` in ``scope``, or empty if absent."""
+        if not last_event_id or not scope:
+            return []
         with self._lock:
-            events = list(self._event_log)
+            bucket = self._event_logs.get(scope)
+            if bucket is None:
+                return []
+            events = list(bucket)
         out: list[ISSEEvent] = []
         seen = False
         for event in events:
@@ -159,6 +200,14 @@ class SSEConnectionManager(ISSEConnectionManager):
         if not seen:
             return []
         return out
+
+    def clear_replay_log(self, scope: str | None = None) -> None:
+        """Clear replay events for a single ``scope``, or all scopes when ``None``."""
+        with self._lock:
+            if scope is None:
+                self._event_logs.clear()
+            else:
+                self._event_logs.pop(scope, None)
 
     @property
     def MAX_CONNECTIONS(self) -> int:
@@ -192,6 +241,7 @@ class SSEConnectionManager(ISSEConnectionManager):
         last_event_id: str | None = None,
         client_ip: str | None = None,
         api_key: str | None = None,
+        replay_scope: str | None = None,
     ) -> SSEConnection:
         """
         Establish new SSE connection
@@ -200,54 +250,62 @@ class SSEConnectionManager(ISSEConnectionManager):
         :param last_event_id: Last received event ID (for reconnection)
         :param client_ip: Client IP address
         :param api_key: API key for authentication
+        :param replay_scope: Isolated replay bucket for Last-Event-ID (default None = no replay)
         :return: SSE connection instance
         :raises InternalException: If connection limit is reached
         """
         if not connection_id:
             connection_id = uuid.new_uuid()
 
-        queue: asyncio.Queue[ISSEEvent] = asyncio.Queue(maxsize=SSEConnection.max_queue_size())
+        queue: asyncio.Queue[ISSEEvent | object] = asyncio.Queue(maxsize=SSEConnection.max_queue_size())
 
         context = Context(context_id=connection_id)
         context.with_value("client_ip", client_ip)
         context.with_value("api_key", api_key)
         context.with_value("last_event_id", last_event_id)
+        context.with_value("replay_scope", replay_scope)
 
         connection = SSEConnection(
             connection_id=connection_id,
             queue=queue,
             context=context,
             last_event_id=last_event_id,
+            replay_scope=replay_scope,
         )
 
         with self._lock:
+            old = self._connections.get(connection_id)
+            effective_count = len(self._connections) - (1 if old is not None else 0)
             max_connections = self._effective_max_connections()
-            if len(self._connections) >= max_connections:
+            if effective_count >= max_connections:
                 raise InternalException(f"Maximum connections reached: {max_connections}")
 
             if client_ip:
                 ip_count = sum(
-                    1 for conn in self._connections.values() if conn.context.context.get("client_ip") == client_ip
+                    1
+                    for cid, conn in self._connections.items()
+                    if cid != connection_id and conn.context.context.get("client_ip") == client_ip
                 )
                 if ip_count >= self.MAX_CONNECTIONS_PER_IP:
                     raise InternalException(f"Maximum connections per IP reached: {self.MAX_CONNECTIONS_PER_IP}")
 
             # Replace duplicate id by closing old entry first
-            old = self._connections.get(connection_id)
             if old is not None:
                 old._closed = True
+                old._enqueue_close_sentinel()
             self._connections[connection_id] = connection
             total = len(self._connections)
 
         log.request_id(connection_id).info(
             f"SSE connection established: {connection_id}, "
             f"last_event_id={last_event_id}, "
+            f"replay_scope={replay_scope}, "
             f"client_ip={client_ip}, "
             f"total_connections={total}"
         )
 
-        if last_event_id:
-            for event in self.events_after(last_event_id):
+        if last_event_id and replay_scope:
+            for event in self.events_after(last_event_id, scope=replay_scope):
                 try:
                     connection._queue.put_nowait(event)
                 except asyncio.QueueFull:
@@ -255,22 +313,35 @@ class SSEConnectionManager(ISSEConnectionManager):
 
         return connection
 
-    async def disconnect(self, connection_id: str) -> None:
+    async def disconnect(
+        self,
+        connection_id: str,
+        *,
+        expected: ISSEConnection | None = None,
+    ) -> None:
         """
         Disconnect and remove connection
 
         :param connection_id: Connection ID
+        :param expected: When provided, only remove from the registry if the currently
+            registered connection is this exact instance (prevents a replaced stream's
+            teardown from evicting its replacement).
         """
-        connection = self.get_connection(connection_id)
-        if connection:
-            await connection.disconnect()
-            with self._lock:
-                self._connections.pop(connection_id, None)
-                remaining = len(self._connections)
+        with self._lock:
+            current = self._connections.get(connection_id)
+            if current is None or (expected is not None and current is not expected):
+                removed = None
+            else:
+                removed = self._connections.pop(connection_id, None)
+            remaining = len(self._connections)
 
+        if removed is not None:
+            await removed.disconnect()
             log.request_id(connection_id).info(
                 f"SSE connection removed: {connection_id}, remaining_connections={remaining}"
             )
+        elif expected is not None and not expected.is_closed():
+            await expected.disconnect()
 
     def get_connection(self, connection_id: str) -> SSEConnection | None:
         """
@@ -291,29 +362,40 @@ class SSEConnectionManager(ISSEConnectionManager):
         with self._lock:
             return list(self._connections.values())
 
-    async def broadcast(self, event: ISSEEvent) -> int:
+    async def broadcast(
+        self,
+        event: ISSEEvent,
+        *,
+        replay_scope: str | None = None,
+    ) -> int:
         """
-        Broadcast event to all active connections
+        Broadcast event to active connections.
 
-        :param event: SSE event
-        :return: Number of connections that received the event
+        When ``replay_scope`` is provided, delivers only to active connections
+        matching that scope and records ``event`` (if it has an ``id``) in that
+        scope's replay ring. When ``None``, delivers to all active connections
+        without recording into any replay ring.
         """
         connections = self.get_all_connections()
-        active_connections = [conn for conn in connections if not conn.is_closed()]
-        if event.id:
-            self.record_event(event)
+        active_connections = [
+            conn
+            for conn in connections
+            if not conn.is_closed() and (replay_scope is None or conn.replay_scope == replay_scope)
+        ]
+        if event.id and replay_scope:
+            self.record_event(event, scope=replay_scope)
 
         results = await asyncio.gather(
-            *[
-                conn.send(event, record=False) if isinstance(conn, SSEConnection) else conn.send(event)
-                for conn in active_connections
-            ],
+            *[conn.send(event, record=False) for conn in active_connections],
             return_exceptions=True,
         )
 
         success_count = sum(1 for result in results if result is True)
 
-        log.info(f"SSE broadcast: event={event.event}, connections={len(active_connections)}, success={success_count}")
+        log.info(
+            f"SSE broadcast: event={event.event}, scope={replay_scope}, "
+            f"connections={len(active_connections)}, success={success_count}"
+        )
 
         return success_count
 

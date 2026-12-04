@@ -82,12 +82,11 @@ async def clock(request: Request):
 - Headers only: `X-API-Key` or `Authorization: Bearer <key>`
 - Query-string `api_key` is rejected
 - Keys come from YAML `sse.authentication.validKeys` (default empty — inject via deployment)
-- Rate limit: `sse.rateLimit.maxRequestsPerMinute`
-- Connection caps: `maxTotalConnections`, `maxConnectionsPerIP`
-- Reconnect: events **with an `id`** are kept in a bounded in-process ring (128).
-  A new connection that sends `Last-Event-ID` is replayed events strictly after
-  that id. Events without `id` are not stored. If the id is not in the ring,
-  replay is empty and the stream continues live (this is not a complete bus).
+- Rate limit: `sse.rateLimit.maxRequestsPerMinute` (monotonic 60s fixed window; hits do not extend the window; call `sse_security.reset_rate_limits()` in tests)
+- Connection caps: `maxTotalConnections`, `maxConnectionsPerIP` (replacing an existing `connection_id` does not double-count against caps)
+- Frame safety: single-line SSE fields (`event`, `id`, `comment`) reject CR/LF (`\r`, `\n`) with `ValueError` to prevent frame injection
+- Reconnect: `Last-Event-ID` replay is **opt-in and isolated by `replay_scope`** (`None` by default disables shared replay). Pass `replay_scope="topic"` to `sse_stream(...)` / `connect(...)` / `broadcast(..., replay_scope="topic")` so events with an `id` are buffered per scope (up to 128 events per scope, 256 scopes LRU) without leaking across tenants or routes. Private `connect` welcome events are never recorded.
+- Disconnect cleanup: closing the stream (`aclose()` / client disconnect) always cancels the background `generate_events` task and releases the connection slot even if `on_disconnect` raises; server-initiated `connection_manager.disconnect(id)` wakes the stream loop promptly.
 
 ### Security notes
 

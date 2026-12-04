@@ -3,7 +3,6 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from pypepper.common.cache import Cache
 from pypepper.common.config import config
 from pypepper.network.http.sse.security import (
     AUTH_OFF_BLOCKED_DETAIL,
@@ -49,8 +48,7 @@ def _mock_request(
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limit_cache(monkeypatch):
-    with sse_security._rate_limit_lock:
-        sse_security._rate_limit_cache = Cache(maxsize=1000, ttl=60)
+    sse_security.reset_rate_limits()
     reset_auth_disabled_warning()
     monkeypatch.delenv('PYPEPPER_SSE_ALLOW_AUTH_OFF', raising=False)
 
@@ -303,3 +301,54 @@ async def test_require_sse_api_key_raises_429_when_rate_limit_exceeded(monkeypat
 
     assert exc_info.value.status_code == 429
     assert exc_info.value.detail == 'Rate limit exceeded (max 1 requests/minute)'
+
+
+def test_fixed_window_rate_limit_resets_without_sliding_extension(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(sse_security, '_clock', lambda: now[0])
+    monkeypatch.setattr(
+        config,
+        'get_yml_config',
+        lambda: _build_sse_config(rate_enabled=True, max_requests=2),
+    )
+
+    assert SSESecurityManager.check_rate_limit('steady-client') is True
+    now[0] = 130.0
+    assert SSESecurityManager.check_rate_limit('steady-client') is True
+    now[0] = 159.0
+    assert SSESecurityManager.check_rate_limit('steady-client') is False
+    # 60s after window start (100.0), NOT after last hit (130.0): window must reset.
+    now[0] = 160.1
+    assert SSESecurityManager.check_rate_limit('steady-client') is True
+
+
+def test_fixed_window_rate_limit_purges_expired_and_evicts_oldest(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(sse_security, '_clock', lambda: now[0])
+    monkeypatch.setattr(sse_security, 'RATE_LIMIT_MAX_BUCKETS', 2)
+    monkeypatch.setattr(
+        config,
+        'get_yml_config',
+        lambda: _build_sse_config(rate_enabled=True, max_requests=5),
+    )
+
+    assert SSESecurityManager.check_rate_limit('c1') is True
+    now[0] = 10.0
+    assert SSESecurityManager.check_rate_limit('c2') is True
+    # At t=20 neither expired -> evicts oldest (c1)
+    now[0] = 20.0
+    assert SSESecurityManager.check_rate_limit('c3') is True
+    assert 'rate_limit:c1' not in sse_security._rate_limit_buckets
+    # At t=90 both c2 and c3 expired -> purge clears them before inserting c4
+    now[0] = 90.0
+    assert SSESecurityManager.check_rate_limit('c4') is True
+    assert list(sse_security._rate_limit_buckets.keys()) == ['rate_limit:c4']
+
+
+def test_fixed_window_rate_limit_rejects_non_positive_limit(monkeypatch):
+    monkeypatch.setattr(
+        config,
+        'get_yml_config',
+        lambda: _build_sse_config(rate_enabled=True, max_requests=0),
+    )
+    assert SSESecurityManager.check_rate_limit('zero-client') is False

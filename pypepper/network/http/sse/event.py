@@ -9,6 +9,12 @@ from fastapi.sse import ServerSentEvent
 from pypepper.network.http.sse.interfaces import ISSEEvent
 
 
+def validate_sse_single_line(field_name: str, value: str) -> None:
+    """Reject CR/LF in single-line SSE header fields to prevent frame injection."""
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"SSE field {field_name!r} must not contain CR or LF characters")
+
+
 class SSEEvent(ISSEEvent):
     """
     SSE Event wrapper
@@ -34,6 +40,13 @@ class SSEEvent(ISSEEvent):
         :param retry: Reconnection interval in milliseconds
         :param comment: Comment line (for keep-alive heartbeat)
         """
+        if event is not None:
+            validate_sse_single_line("event", event)
+        if id is not None:
+            validate_sse_single_line("id", id)
+        if comment is not None:
+            validate_sse_single_line("comment", comment)
+
         self.data = data
         self.raw_data = raw_data
         self.event = event
