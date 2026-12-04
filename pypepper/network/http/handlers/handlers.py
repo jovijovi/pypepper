@@ -50,9 +50,12 @@ class BaseHandlers(ITaskHandler):
         # Starlette runs last-added middleware first. Tracing is outer; RequestId runs
         # inside the span so request_id is available after call_next.
         app.add_middleware(RequestIdMiddleware)
-        from pypepper.common.tracing import TracingMiddleware
+        from pypepper.common.tracing import is_tracing_available
 
-        app.add_middleware(TracingMiddleware)
+        if is_tracing_available():
+            from pypepper.common.tracing import TracingMiddleware
+
+            app.add_middleware(TracingMiddleware)
 
 
 def _disable_fastapi_server_spans(app: FastAPI) -> None:

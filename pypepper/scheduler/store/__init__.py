@@ -5,6 +5,7 @@ from __future__ import annotations
 from threading import Lock
 from typing import Any, Literal, cast
 
+from pypepper.common._optional import load_optional_module
 from pypepper.common.log import log
 from pypepper.scheduler.store.interfaces import IJobStore, JobRecord
 from pypepper.scheduler.store.memory import InMemoryJobStore
@@ -118,13 +119,21 @@ def configure_job_store(backend: Backend = "memory", **kwargs: Any) -> IJobStore
     if backend == "memory":
         store: IJobStore = InMemoryJobStore()
     elif backend in ("postgres", "mysql"):
-        from pypepper.scheduler.store.sql import SqlJobStore
-
-        store = SqlJobStore(backend=backend, **kwargs)
+        sql_job_store_cls = load_optional_module(
+            "pypepper.scheduler.store.sql",
+            "sql",
+            feature=f"{backend!r} job store",
+            attr="SqlJobStore",
+        )
+        store = sql_job_store_cls(backend=backend, **kwargs)
     elif backend == "mongodb":
-        from pypepper.scheduler.store.mongodb import MongoJobStore
-
-        store = MongoJobStore(**kwargs)
+        mongo_job_store_cls = load_optional_module(
+            "pypepper.scheduler.store.mongodb",
+            "mongo",
+            feature="'mongodb' job store",
+            attr="MongoJobStore",
+        )
+        store = mongo_job_store_cls(**kwargs)
     else:
         raise ValueError(f"unsupported job store backend: {backend!r}")
 

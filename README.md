@@ -29,7 +29,12 @@ PyPepper is a small toolkit—not a full framework—for wiring services: **HTTP
 - Changelog: [`CHANGELOG.md`](CHANGELOG.md)
 
 ```shell
-pip install pypepper
+pip install pypepper                 # core: common, event, fsm, in-memory scheduler
+pip install "pypepper[http]"         # + FastAPI HTTP server & SSE
+pip install "pypepper[sql]"          # + SQLAlchemy, PostgreSQL (psycopg), MySQL (pymysql)
+pip install "pypepper[mongo]"        # + MongoDB (mongoengine / pymongo)
+pip install "pypepper[tracing]"      # + OpenTelemetry SDK & OTLP HTTP exporter
+pip install "pypepper[all]"          # all optional extras
 ```
 
 ## Documentation

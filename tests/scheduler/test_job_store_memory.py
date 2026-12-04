@@ -871,3 +871,19 @@ def test_memory_store_list_pagination_and_validation():
         store.list(offset=-1)
     with pytest.raises(ValueError, match="limit"):
         store.list(limit=-1)
+
+
+def test_configure_job_store_missing_extra_error_message(monkeypatch):
+    from pypepper.common._optional import missing_extra_error
+    from pypepper.scheduler import store as store_pkg
+
+    def _missing(mod_path: str, extra: str, *, feature: str | None = None, attr: str | None = None):
+        raise missing_extra_error(feature or mod_path, extra)
+
+    monkeypatch.setattr(store_pkg, "load_optional_module", _missing)
+    with pytest.raises(ImportError, match=r"pip install 'pypepper\[sql\]'"):
+        store_pkg.configure_job_store("postgres", uri="postgresql+psycopg://u:p@h/db")
+    with pytest.raises(ImportError, match=r"pip install 'pypepper\[sql\]'"):
+        store_pkg.configure_job_store("mysql", uri="mysql+pymysql://u:p@h/db")
+    with pytest.raises(ImportError, match=r"pip install 'pypepper\[mongo\]'"):
+        store_pkg.configure_job_store("mongodb", uri="mongodb://u:p@h/db")

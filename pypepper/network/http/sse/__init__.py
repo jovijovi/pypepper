@@ -1,8 +1,28 @@
 """SSE (Server-Sent Events) module for PyPepper."""
 
-from pypepper.network.http.sse.event import SSEEvent
-from pypepper.network.http.sse.security import require_sse_api_key
-from pypepper.network.http.sse.stream import sse_stream
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from pypepper.common._optional import LazyExport, make_lazy_getattr
+
+if TYPE_CHECKING:
+    from pypepper.network.http.sse.event import SSEEvent
+    from pypepper.network.http.sse.security import require_sse_api_key
+    from pypepper.network.http.sse.stream import sse_stream
+
+__getattr__ = make_lazy_getattr(
+    __name__,
+    {
+        "SSEEvent": LazyExport("pypepper.network.http.sse.event", "http", attr="SSEEvent"),
+        "require_sse_api_key": LazyExport(
+            "pypepper.network.http.sse.security",
+            "http",
+            attr="require_sse_api_key",
+        ),
+        "sse_stream": LazyExport("pypepper.network.http.sse.stream", "http", attr="sse_stream"),
+    },
+)
 
 __all__ = [
     "SSEEvent",

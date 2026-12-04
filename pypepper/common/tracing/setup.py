@@ -1,24 +1,81 @@
-"""Tracer provider setup, shutdown, and test helpers."""
+"""Tracer provider setup, shutdown, and optional OpenTelemetry fallback."""
 
 from __future__ import annotations
 
 import atexit
-from typing import Any
+import contextlib
+from collections.abc import Iterator
+from contextlib import AbstractContextManager
+from typing import TYPE_CHECKING, Any, Protocol
 
-from opentelemetry import trace
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter, SimpleSpanProcessor
-from opentelemetry.util._once import Once
+from pypepper.common._optional import load_optional_module, missing_extra_error
+
+if TYPE_CHECKING:
+    from opentelemetry.sdk.trace import TracerProvider
+
+try:
+    from opentelemetry import trace as _otel_trace
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider as _TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter, SimpleSpanProcessor
+    from opentelemetry.util._once import Once
+
+    _HAS_OTEL = True
+except ModuleNotFoundError:
+    _otel_trace = None  # type: ignore[assignment]
+    Resource = None  # type: ignore[assignment,misc]
+    _TracerProvider = None  # type: ignore[assignment,misc]
+    BatchSpanProcessor = None  # type: ignore[assignment,misc]
+    ConsoleSpanExporter = None  # type: ignore[assignment,misc]
+    SimpleSpanProcessor = None  # type: ignore[assignment,misc]
+    Once = None  # type: ignore[assignment,misc]
+    _HAS_OTEL = False
+
+
+class TracerLike(Protocol):
+    """Minimal tracer interface satisfied by OpenTelemetry tracers and the NoOp fallback."""
+
+    def start_as_current_span(self, name: str, *args: Any, **kwargs: Any) -> AbstractContextManager[Any]: ...
+
+
+class _NoOpSpan:
+    """Lightweight no-op span used when OpenTelemetry is not installed."""
+
+    def set_attribute(self, key: str, value: Any) -> None:
+        return None
+
+    def set_status(self, status: Any, description: str | None = None) -> None:
+        return None
+
+    def record_exception(self, exception: BaseException, **kwargs: Any) -> None:
+        return None
+
+
+class _NoOpTracer:
+    """Lightweight no-op tracer used when OpenTelemetry is not installed."""
+
+    @contextlib.contextmanager
+    def start_as_current_span(self, name: str, *args: Any, **kwargs: Any) -> Iterator[_NoOpSpan]:
+        yield _NoOpSpan()
+
+
+_NOOP_TRACER: TracerLike = _NoOpTracer()
 
 _provider: TracerProvider | None = None
 _atexit_registered = False
 _record_query = False
 
 
-def get_tracer(name: str = "pypepper") -> trace.Tracer:
-    """Return a tracer from the global provider (no-op when tracing is disabled)."""
-    return trace.get_tracer(name)
+def is_tracing_available() -> bool:
+    """Return True when the optional OpenTelemetry packages are installed."""
+    return _HAS_OTEL
+
+
+def get_tracer(name: str = "pypepper") -> TracerLike:
+    """Return a tracer from the global provider (no-op when tracing is disabled or uninstalled)."""
+    if not _HAS_OTEL:
+        return _NOOP_TRACER
+    return _otel_trace.get_tracer(name)
 
 
 def should_record_query() -> bool:
@@ -28,20 +85,24 @@ def should_record_query() -> bool:
 
 def _allow_tracer_provider_override() -> None:
     """Reset the global once-flag so tests / reload can replace the provider."""
-    trace._TRACER_PROVIDER_SET_ONCE = Once()
-    trace._TRACER_PROVIDER = None
+    _otel_trace._TRACER_PROVIDER_SET_ONCE = Once()
+    _otel_trace._TRACER_PROVIDER = None
 
 
 def shutdown() -> None:
     """Flush and shut down the configured TracerProvider, if any."""
     global _provider, _record_query
+    if not _HAS_OTEL:
+        _provider = None
+        _record_query = False
+        return
     if _provider is not None:
         _provider.force_flush()
         _provider.shutdown()
         _provider = None
     _record_query = False
     _allow_tracer_provider_override()
-    trace.set_tracer_provider(trace.NoOpTracerProvider())
+    _otel_trace.set_tracer_provider(_otel_trace.NoOpTracerProvider())
 
 
 def setup_from_config(yml_config: Any | None = None) -> None:
@@ -91,29 +152,37 @@ def setup_from_config(yml_config: Any | None = None) -> None:
     if not console and not otlp_enabled:
         return
 
+    if not _HAS_OTEL:
+        raise missing_extra_error("OpenTelemetry tracing", "tracing")
+
     _record_query = bool(getattr(tracing_cfg, "recordQuery", False))
 
     resource = Resource.create({"service.name": service_name})
-    provider = TracerProvider(resource=resource)
+    provider = _TracerProvider(resource=resource)
 
     if console:
         # Simple processor so spans appear promptly in the terminal during local demos.
         provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
 
     if otlp_enabled:
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        otlp_exporter_cls = load_optional_module(
+            "opentelemetry.exporter.otlp.proto.http.trace_exporter",
+            "tracing",
+            feature="OpenTelemetry OTLP export",
+            attr="OTLPSpanExporter",
+        )
 
         endpoint = str(otlp_endpoint).rstrip("/")
         if not endpoint.endswith("/v1/traces"):
             endpoint = f"{endpoint}/v1/traces"
-        exporter = OTLPSpanExporter(endpoint=endpoint)
+        exporter = otlp_exporter_cls(endpoint=endpoint)
         if otlp_batch:
             provider.add_span_processor(BatchSpanProcessor(exporter))
         else:
             provider.add_span_processor(SimpleSpanProcessor(exporter))
 
     _allow_tracer_provider_override()
-    trace.set_tracer_provider(provider)
+    _otel_trace.set_tracer_provider(provider)
     _provider = provider
 
     if not _atexit_registered:
@@ -128,11 +197,13 @@ def setup_for_tests(exporter: Any, service_name: str = "pypepper-test") -> Trace
     Uses SimpleSpanProcessor so spans are available immediately after the request.
     """
     global _provider
+    if not _HAS_OTEL:
+        raise missing_extra_error("OpenTelemetry tracing", "tracing")
     shutdown()
     resource = Resource.create({"service.name": service_name})
-    provider = TracerProvider(resource=resource)
+    provider = _TracerProvider(resource=resource)
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     _allow_tracer_provider_override()
-    trace.set_tracer_provider(provider)
+    _otel_trace.set_tracer_provider(provider)
     _provider = provider
     return provider

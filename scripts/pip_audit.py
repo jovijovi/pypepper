@@ -110,6 +110,7 @@ def _audit_lock_export() -> int:
             "export",
             "--locked",
             "--all-groups",
+            "--all-extras",
             "--no-hashes",
             "--no-emit-project",
             "-o",
