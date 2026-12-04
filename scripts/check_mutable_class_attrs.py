@@ -17,16 +17,16 @@ import ast
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1] / 'pypepper'
+ROOT = Path(__file__).resolve().parents[1] / "pypepper"
 
 # Intentional shared class-level state (explicit singletons / class utilities)
 ALLOWLIST_ATTRS: set[tuple[str, str, str]] = set()
 
 # Allowed for singleton __new__ guards (not per-instance state)
-ALLOWLIST_ATTR_NAMES = {'_init_lock', '_instance'}
+ALLOWLIST_ATTR_NAMES = {"_init_lock", "_instance"}
 
 
-MUTABLE_CALLS = {'Lock', 'RLock', 'dict', 'list', 'set', 'Cache'}
+MUTABLE_CALLS = {"Lock", "RLock", "dict", "list", "set", "Cache"}
 
 
 def _mutable_call_name(value: ast.expr) -> str | None:
@@ -52,13 +52,11 @@ def _is_mutable_value(value: ast.expr | None) -> bool:
 
 
 def _should_flag_name(attr_name: str) -> bool:
-    if attr_name == '__slots__' or not attr_name.startswith('_'):
+    if attr_name == "__slots__" or not attr_name.startswith("_"):
         return False
     if attr_name.isupper():
         return False
-    if attr_name in ALLOWLIST_ATTR_NAMES:
-        return False
-    return True
+    return attr_name not in ALLOWLIST_ATTR_NAMES
 
 
 class Visitor(ast.NodeVisitor):
@@ -67,13 +65,13 @@ class Visitor(ast.NodeVisitor):
         self.errors: list[str] = []
         self._rel = str(path.relative_to(ROOT))
 
-    def _report(self, node: ast.AST, class_name: str, attr_name: str) -> None:
+    def _report(self, node: ast.Assign | ast.AnnAssign, class_name: str, attr_name: str) -> None:
         key = (self._rel, class_name, attr_name)
         if key in ALLOWLIST_ATTRS:
             return
         self.errors.append(
-            f'{self._rel}:{node.lineno}: class {class_name}.{attr_name} '
-            f'is a mutable class attribute; initialize in __init__/__new__'
+            f"{self._rel}:{node.lineno}: class {class_name}.{attr_name} "
+            f"is a mutable class attribute; initialize in __init__/__new__"
         )
 
     def visit_ClassDef(self, node: ast.ClassDef):
@@ -95,20 +93,20 @@ class Visitor(ast.NodeVisitor):
 
 def main() -> int:
     errors: list[str] = []
-    for path in sorted(ROOT.rglob('*.py')):
-        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    for path in sorted(ROOT.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         visitor = Visitor(path)
         visitor.visit(tree)
         errors.extend(visitor.errors)
 
     if errors:
-        print('Mutable class attribute check failed:')
+        print("Mutable class attribute check failed:")
         for err in errors:
-            print(f'  {err}')
+            print(f"  {err}")
         return 1
-    print('Mutable class attribute check passed.')
+    print("Mutable class attribute check passed.")
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     sys.exit(main())

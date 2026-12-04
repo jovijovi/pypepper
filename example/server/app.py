@@ -20,8 +20,8 @@ def biz2():
 
 
 def register_biz_api(app: FastAPI):
-    app.get('/api/v1/biz1')(biz1)
-    app.post('/api/v1/biz2')(biz2)
+    app.get("/api/v1/biz1")(biz1)
+    app.post("/api/v1/biz2")(biz2)
 
 
 class AppHandlers(ITaskHandler):
@@ -44,5 +44,5 @@ def main():
     server.run(app_handlers)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

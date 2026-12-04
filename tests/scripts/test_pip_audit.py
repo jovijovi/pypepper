@@ -90,6 +90,7 @@ def test_audit_lock_export_uses_locked_and_stripped_file(tmp_path, monkeypatch):
     assert checker._audit_lock_export() == 0
     assert calls[0][:3] == ["uv", "export", "--locked"]
     assert "--all-groups" in calls[0]
+    assert "--all-extras" in calls[0]
     assert "--frozen" not in calls[0]
     audit_cmd = calls[1]
     assert "-S" in audit_cmd

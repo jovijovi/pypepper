@@ -101,4 +101,4 @@ HTTP requests and `Workflow.run` emit spans when enabled; Jaeger all-in-one is a
 
 ## Type checking
 
-`make lint` runs mypy on `pypepper/`. Selected static paths (crypto, HTTP/SSE, scheduler including channel/executor/store, helper.db, event, fsm, and a few `common` utilities) additionally enable `disallow_untyped_defs` and `warn_return_any` via `[[tool.mypy.overrides]]` in `pyproject.toml`. Dynamic boundaries (config/`Box`, loguru) and third-party stubs remain on the looser global settings.
+`make lint` runs mypy on `pypepper/`, `scripts/`, and `example/`. Selected static paths (crypto, HTTP/SSE, scheduler including channel/executor/store, helper.db, event, fsm, and a few `common` utilities) additionally enable `disallow_untyped_defs` and `warn_return_any` via `[[tool.mypy.overrides]]` in `pyproject.toml`. Dynamic boundaries (config/`Box`, loguru) and third-party stubs remain on the looser global settings.

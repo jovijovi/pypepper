@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 
 from pypepper.common.config import config
+from pypepper.common.context import Context
 from pypepper.common.log import log
 from pypepper.logo import logo
 from pypepper.scheduler.channel import manager
@@ -18,6 +19,7 @@ from pypepper.scheduler.executor import CallableExecutor
 from pypepper.scheduler.job import Job
 from pypepper.scheduler.status import Status
 from pypepper.scheduler.store import setup_from_config
+from pypepper.scheduler.tag import Tag
 from pypepper.scheduler.task import Task
 from pypepper.scheduler.worker import Worker
 from pypepper.scheduler.workflow import Workflow
@@ -25,7 +27,7 @@ from pypepper.scheduler.workflow import Workflow
 CHANNEL_ID = "example-scheduler"
 
 
-def work(task, context):
+def work(task: Task, context: Context | None) -> dict[str, object]:
     log.info(f"running task={task.name}")
     return {"ok": True, "task": task.name}
 
@@ -40,7 +42,7 @@ def build_job() -> Job:
             name="step-1",
             category="demo",
             description="scheduler e2e step",
-            tags=["example"],
+            tags=[Tag(key="env", value="example")],
             executor=CallableExecutor(work),
         )
     )
@@ -52,11 +54,13 @@ def build_job() -> Job:
 async def run_worker(job: Job) -> None:
     worker = Worker(manager.available(CHANNEL_ID))
     processed = await worker.run_once()
-    assert processed is job
-    assert job.status == Status.COMPLETED.value
+    if processed is not job:
+        raise RuntimeError(f"unexpected processed job: {processed!r}")
+    if job.status != Status.COMPLETED.value:
+        raise RuntimeError(f"expected Completed job status, got {job.status!r}")
     saved = Job.get_saved(job.id)
-    assert saved is not None
-    assert saved.status == Status.COMPLETED.value
+    if saved is None or saved.status != Status.COMPLETED.value:
+        raise RuntimeError(f"expected persisted Completed status, got {saved!r}")
     log.info(f"job completed: id={job.id} status={saved.status}")
 
 
