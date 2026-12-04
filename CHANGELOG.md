@@ -13,11 +13,13 @@
 - `pypepper.common.system`: `on_shutdown()`, `run_shutdown_hooks()`, `is_shutting_down()`, `get_shutdown_event()`, and `reset_shutdown_state()`.
 - `TracingMiddleware`: extracts incoming W3C `traceparent`/`tracestate` headers via `opentelemetry.propagate.extract`.
 - `SSEConnectionManager.clear_replay_log(scope=None)` and `SSESecurityManager.reset_rate_limits()`.
+- `pypepper.event`: `Event.unmarshal(raw)` / `event.unmarshal(raw)` symmetric JSON deserialization preserving binary payload/digest and signature verification.
 
 ### Fixed
 - **SSE stream cleanup**: `sse_stream()` now cancels the background `generate_events` task inside `finally` (fixing background task leaks on client `aclose()`), isolates `on_disconnect` failures from `connection_manager.disconnect()`, wakes blocked streams immediately on server-side `disconnect()`, preserves empty `raw_data=""` lines, avoids double-counting replaced `connection_id`s against connection limits, and guards disconnect removal by connection identity so replaced streams cannot evict their replacement.
 - **SSE rate limiting**: fixed-window counter no longer extends the 60s window on every request hit, preventing steady low-rate clients from hitting 429 lockouts.
 - **Scheduler concurrency & persistence**: `Worker` offloads synchronous job-store I/O via `asyncio.to_thread`; `Job` guards FSM/state transitions with an instance `RLock` (never held across store I/O), validates `CANCEL` before setting `_cancel_event`, and skips redundant post-update `store.get()` round-trips (including after `Job.from_record`); `MongoJobStore` uses instance-local thread-safe PyMongo Collection handles instead of `mongoengine.switch_db` and forwards `uuid_representation`; `Workflow._inflight` auto-cleans late-finishing Futures via `add_done_callback` and interrupts `retry_delay` promptly on cancel.
+- **Event & FSM**: added `__slots__ = ()` on `Header`, `Payload`, `Data`, and `Event` (rejecting unknown `Payload` dict keys with `ValueError`); replaced JSON string keys in `FSM` with immutable tuples and fixed `FSM._transition` to check `context is not None` so empty `{}` contexts are passed through instead of dropped.
 
 ### Changed
 - Transitive `dnspython` 2.8.0 → 2.9.2 (uv floor `dnspython>=2.9.2`; 2.9.0 does not close CVE-2026-128089). Closes CVE-2026-114605 and CVE-2026-128089. `pymongo` stays 4.18.3.

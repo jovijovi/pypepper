@@ -8,7 +8,7 @@ class IHeader(metaclass=ABCMeta):
     Event header interface
     """
 
-    __slots__ = ["id", "namespace", "timestamp", "version", "request_id", "sender"]
+    __slots__ = ("id", "namespace", "timestamp", "version", "request_id", "sender")
 
     # Event ID
     id: str
@@ -34,7 +34,7 @@ class IPayload(metaclass=ABCMeta):
     Event payload interface
     """
 
-    __slots__ = ["id", "category", "digest", "raw"]
+    __slots__ = ("id", "category", "digest", "raw")
 
     # Payload ID
     id: str
@@ -54,7 +54,7 @@ class IData(metaclass=ABCMeta):
     Event data interface
     """
 
-    __slots__ = ["header", "flow", "name", "src", "payload"]
+    __slots__ = ("header", "flow", "name", "src", "payload")
 
     # Event header
     header: IHeader
@@ -77,7 +77,7 @@ class IEvent(metaclass=ABCMeta):
     Event interface
     """
 
-    __slots__ = ["signature", "data"]
+    __slots__ = ("signature", "data")
 
     # Signature (optional)
     signature: bytes | None
@@ -205,5 +205,15 @@ class IEvent(metaclass=ABCMeta):
         """
         Marshal event to JSON string.
         :return: JSON string.
+        """
+        pass
+
+    @classmethod
+    @abstractmethod
+    def unmarshal(cls, raw: str | bytes) -> IEvent:
+        """
+        Unmarshal an event from its marshaled JSON string or UTF-8 bytes.
+        :param raw: JSON string or UTF-8 encoded JSON bytes.
+        :return: Reconstructed event instance.
         """
         pass

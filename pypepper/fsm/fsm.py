@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Collection, MutableMapping
 from typing import Any
 
@@ -99,8 +98,8 @@ class FSM(IFSM):
     def __init__(self, options: IOptions) -> None:
         self._id = options.fsm_id
         self._current: IState | None = options.initial
-        self._transitions: MutableMapping[str, ITarget] = {}
-        self._events: MutableMapping[str, IEvent] = {}
+        self._transitions: MutableMapping[tuple[str, str, str], ITarget] = {}
+        self._events: MutableMapping[tuple[str, str], IEvent] = {}
         self._states: MutableMapping[IState, bool] = {}
 
         for tr in options.transitions:
@@ -115,36 +114,14 @@ class FSM(IFSM):
             self._events[self._build_event_key(tr.event)] = tr.event
 
     @staticmethod
-    def _build_transition_key(event: IEvent, from_state: IState) -> str:
-        """
-        Build transition key
-        :param event: event
-        :param from_state: from some state (source state)
-        :return: the transition key in JSON style
-        """
-
-        return json.dumps(
-            {
-                "flow": event.data.flow,
-                "name": event.data.name,
-                "from_state": from_state.value,
-            }
-        )
+    def _build_transition_key(event: IEvent, from_state: IState) -> tuple[str, str, str]:
+        """Build an immutable tuple key for transition lookup."""
+        return (event.data.flow, event.data.name, from_state.value)
 
     @staticmethod
-    def _build_event_key(event: IEvent) -> str:
-        """
-        Build event key
-        :param event: event
-        :return: the event key in JSON style
-        """
-
-        return json.dumps(
-            {
-                "flow": event.data.flow,
-                "name": event.data.name,
-            }
-        )
+    def _build_event_key(event: IEvent) -> tuple[str, str]:
+        """Build an immutable tuple key for registered events."""
+        return (event.data.flow, event.data.name)
 
     def _transition(
         self,
@@ -178,7 +155,9 @@ class FSM(IFSM):
         event_handler_result: Any | None = None
         if target.handler:
             try:
-                event_handler_result = target.handler(target.context) if target.context else target.handler()
+                event_handler_result = (
+                    target.handler(target.context) if target.context is not None else target.handler()
+                )
             except Exception as e:
                 self._current = prev
                 return Response(
@@ -189,7 +168,7 @@ class FSM(IFSM):
         transition_result: Any | None = None
         if handler:
             try:
-                transition_result = handler(context) if context else handler()
+                transition_result = handler(context) if context is not None else handler()
             except Exception as e:
                 self._current = prev
                 return Response(

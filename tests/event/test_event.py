@@ -209,5 +209,156 @@ def test_event_sign_verify():
     assert isinstance(payload['signature'], str)
 
 
+def test_event_unmarshal_roundtrip_and_verify():
+    evt = event.new(name='OrderCreated', src='Checkout')
+    evt.set_event_id(mock_event_id)
+    evt.set_event_namespace(mock_event_namespace)
+    evt.set_event_version(mock_event_version)
+    evt.set_request_id(mock_event_request_id)
+    evt.set_sender(mock_event_sender)
+    evt.set_flow(mock_event_flow)
+    evt.add_payload(
+        payload_id='009888ce-4fa8-4ece-9783-f13fe6bc720e',
+        category='TestCategory',
+        raw=b'Hello, world!',
+        hash_alg=HashAlgorithmName.SHA256,
+    )
+
+    private_key = ecdsa.new_key_pair()
+    private_pem = ecdsa.get_private_key_pem(private_key)
+    public_pem = ecdsa.get_public_key_pem(private_key)
+    sig = evt.sign(private_pem, HashAlgorithmName.SHA256)
+
+    marshaled = evt.marshal()
+    for wire in (marshaled, marshaled.encode('utf-8')):
+        restored = event.unmarshal(wire)
+        assert restored.data.flow == mock_event_flow
+        assert restored.data.name == 'OrderCreated'
+        assert restored.data.src == 'Checkout'
+        assert restored.data.header.id == mock_event_id
+        assert restored.data.header.namespace == mock_event_namespace
+        assert restored.data.header.version == mock_event_version
+        assert restored.data.header.request_id == mock_event_request_id
+        assert restored.data.header.sender == mock_event_sender
+        assert restored.data.header.timestamp == evt.data.header.timestamp
+        assert restored.data.payload.id == '009888ce-4fa8-4ece-9783-f13fe6bc720e'
+        assert restored.data.payload.category == 'TestCategory'
+        assert restored.data.payload.raw == b'Hello, world!'
+        assert restored.data.payload.digest == evt.data.payload.digest
+        assert restored.signature == sig
+        assert restored.verify(public_pem, HashAlgorithmName.SHA256) is True
+
+    # Tampering with marshaled data invalidates signature verification.
+    tampered = json.loads(marshaled)
+    tampered['data']['name'] = 'OrderTampered'
+    restored_tampered = event.Event.unmarshal(json.dumps(tampered))
+    assert restored_tampered.verify(public_pem, HashAlgorithmName.SHA256) is False
+
+
+def test_event_unmarshal_unsigned_with_null_optional_fields():
+    evt = event.new(name='Ping')
+    evt.data.header.request_id = None
+    restored = event.unmarshal(evt.marshal())
+    assert restored.signature is None
+    assert restored.data.header.request_id is None
+    assert restored.data.payload.raw is None
+    assert restored.data.payload.digest is None
+
+
+def _make_envelope(
+    *,
+    header_overrides: dict | None = None,
+    payload_overrides: dict | None = None,
+    data_overrides: dict | None = None,
+    envelope_overrides: dict | None = None,
+    drop_header_keys: tuple[str, ...] = (),
+    drop_payload_keys: tuple[str, ...] = (),
+    drop_envelope_keys: tuple[str, ...] = (),
+) -> str:
+    header: dict = {
+        'id': '1',
+        'namespace': '',
+        'timestamp': '2026-01-01T00:00:00.000+00:00',
+        'version': '1',
+        'request_id': '',
+        'sender': '',
+    }
+    if header_overrides:
+        header.update(header_overrides)
+    for k in drop_header_keys:
+        header.pop(k, None)
+
+    payload: dict = {'id': '', 'category': '', 'digest': None, 'raw': None}
+    if payload_overrides:
+        payload.update(payload_overrides)
+    for k in drop_payload_keys:
+        payload.pop(k, None)
+
+    data: dict = {'flow': '', 'name': '', 'src': '', 'header': header, 'payload': payload}
+    if data_overrides:
+        data.update(data_overrides)
+
+    envelope: dict = {'data': data, 'signature': None}
+    if envelope_overrides:
+        envelope.update(envelope_overrides)
+    for k in drop_envelope_keys:
+        envelope.pop(k, None)
+    return json.dumps(envelope)
+
+
+def test_package_level_unmarshal_export():
+    from pypepper.event import unmarshal as pkg_unmarshal
+
+    evt = event.new(name='ExportCheck')
+    restored = pkg_unmarshal(evt.marshal())
+    assert restored.data.name == 'ExportCheck'
+
+
+@pytest.mark.parametrize(
+    'bad_input',
+    [
+        123,
+        b'\xff\xfe',
+        '{not-json',
+        '[]',
+        '{}',
+        '{"data": "bad", "signature": null}',
+        _make_envelope(data_overrides={'header': 'bad'}),
+        _make_envelope(data_overrides={'payload': 'bad'}),
+        _make_envelope(header_overrides={'id': 1}),
+        _make_envelope(header_overrides={'request_id': 99}),
+        _make_envelope(drop_header_keys=('id',)),
+        _make_envelope(drop_header_keys=('request_id',)),
+        _make_envelope(header_overrides={'extra': 'x'}),
+        _make_envelope(drop_payload_keys=('raw',)),
+        _make_envelope(payload_overrides={'extra': 'x'}),
+        _make_envelope(payload_overrides={'digest': '!!!not-b64!!!'}),
+        _make_envelope(payload_overrides={'raw': '!!!not-b64!!!'}),
+        _make_envelope(payload_overrides={'raw': 123}),
+        _make_envelope(envelope_overrides={'signature': ''}),
+        _make_envelope(envelope_overrides={'signature': '!!!not-b64!!!'}),
+        _make_envelope(envelope_overrides={'signature': 123}),
+        _make_envelope(drop_envelope_keys=('signature',)),
+        _make_envelope(envelope_overrides={'extra': 'x'}),
+        _make_envelope(data_overrides={'extra': 'x'}),
+    ],
+)
+def test_event_unmarshal_rejects_malformed_input(bad_input):
+    with pytest.raises(ValueError):
+        event.unmarshal(bad_input)
+
+
+def test_event_classes_use_slots_and_reject_unknown_payload_keys():
+    evt = event.new()
+    for obj in (evt, evt.data, evt.data.header, evt.data.payload):
+        assert not hasattr(obj, '__dict__')
+
+    with pytest.raises(AttributeError):
+        evt.extra_attr = 1  # type: ignore[attr-defined]
+
+    with pytest.raises(ValueError, match='unknown payload field'):
+        event.Payload({'id': 'p1', 'unexpected': 'boom'})
+
+
 if __name__ == '__main__':
     pytest.main()
