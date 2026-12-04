@@ -31,9 +31,10 @@ build-prepare: clean
 
 lint:
 	@echo "[BUILD] Running ruff and mypy..."
-	ruff check pypepper
-	ruff format --check pypepper
+	ruff check pypepper scripts example
+	ruff format --check pypepper scripts example
 	mypy pypepper
+	mypy --explicit-package-bases scripts example
 
 docs:
 	@echo "[BUILD] Building documentation..."

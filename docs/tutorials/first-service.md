@@ -55,7 +55,7 @@ Logs should include a line that the job completed, for example:
 job completed: id=... status=Completed
 ```
 
-The process exits `0`. If an assertion fails inside the example, you will see a
+The process exits `0`. If a verification check fails inside the example, you will see a
 traceback instead.
 
 !!! failure "Called `scheduled()` from async code?"

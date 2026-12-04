@@ -25,10 +25,12 @@
 - **Scheduler concurrency & persistence**: `Worker` offloads synchronous job-store I/O via `asyncio.to_thread`; `Job` guards FSM/state transitions with an instance `RLock` (never held across store I/O), validates `CANCEL` before setting `_cancel_event`, and skips redundant post-update `store.get()` round-trips (including after `Job.from_record`); `MongoJobStore` uses instance-local thread-safe PyMongo Collection handles instead of `mongoengine.switch_db` and forwards `uuid_representation`; `Workflow._inflight` auto-cleans late-finishing Futures via `add_done_callback` and interrupts `retry_delay` promptly on cancel.
 - **Event & FSM**: added `__slots__ = ()` on `Header`, `Payload`, `Data`, and `Event` (rejecting unknown `Payload` dict keys with `ValueError`); replaced JSON string keys in `FSM` with immutable tuples and fixed `FSM._transition` to check `context is not None` so empty `{}` contexts are passed through instead of dropped.
 - **DB helper & SQL schema sync**: `mysql.ping()` and `postgres.ping()` now run a real `SELECT 1` probe (returning `False` on closed/broken connections without leaving dangling autobegin transactions); `pypepper.helper.db.mongodb.connect()` forwards `cfg.uuid_representation`; `devenv/init/{mysql,postgres}/scheduler_jobs.sql` now include the `payload` column.
+- **Examples & Docker packaging**: fixed `example/scheduler/app.py` to pass `Tag` objects instead of strings and replaced `assert` checks with explicit runtime errors; updated `docker/Dockerfile` to sync with `--all-extras` (for `example/server/app.py` after the optional-extras split) and build cleanly without a pre-generated root `git.json`.
 
 ### Changed
 - Transitive `dnspython` 2.8.0 → 2.9.2 (uv floor `dnspython>=2.9.2`; 2.9.0 does not close CVE-2026-128089). Closes CVE-2026-114605 and CVE-2026-128089. `pymongo` stays 4.18.3.
 - Replaced `arrow` in `pypepper/common/utils/time.py` with Python 3.11+ stdlib `datetime` + `zoneinfo`, removing `arrow` and `python-dateutil` from runtime dependencies.
+- Expanded `make lint` (`ruff` and `mypy`) to cover `scripts/` and `example/`, trimmed redundant `apt` packages from the `docker/Dockerfile` builder stage, and added `scripts/pip_audit.py` + `scripts/check_core_imports.py` checks to `.github/workflows/publish.yml`.
 
 ## 0.7.3
 

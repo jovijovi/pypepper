@@ -56,25 +56,24 @@ def check_services(
 
     problems: list[str] = []
     for svc in expected:
-        row = by_service.get(svc)
-        if row is None:
+        svc_row = by_service.get(svc)
+        if svc_row is None:
             problems.append(f"{svc}: missing from compose ps")
             continue
-        state = str(row.get("State") or "").lower()
-        health = str(row.get("Health") or "").lower()
+        state = str(svc_row.get("State") or "").lower()
+        health = str(svc_row.get("Health") or "").lower()
         if state != "running":
-            problems.append(f"{svc}: State={row.get('State')!r} Health={row.get('Health')!r}")
+            problems.append(f"{svc}: State={svc_row.get('State')!r} Health={svc_row.get('Health')!r}")
             continue
         if health == "healthy":
             continue
         if health in _UNHEALTHY:
-            problems.append(f"{svc}: State={row.get('State')!r} Health={row.get('Health')!r}")
+            problems.append(f"{svc}: State={svc_row.get('State')!r} Health={svc_row.get('Health')!r}")
             continue
         port = SERVICE_PORTS[svc]
         if not tcp_open("127.0.0.1", port):
             problems.append(
-                f"{svc}: State={row.get('State')!r} Health={row.get('Health')!r} "
-                f"and 127.0.0.1:{port} closed"
+                f"{svc}: State={svc_row.get('State')!r} Health={svc_row.get('Health')!r} and 127.0.0.1:{port} closed"
             )
     return problems
 

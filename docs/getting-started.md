@@ -59,7 +59,7 @@ Scheduler and HTTP details: [Scheduler](guides/scheduler.md), [Network and SSE](
 ## Validate locally
 
 ```shell
-make lint    # ruff + mypy on pypepper/
+make lint    # ruff + mypy on pypepper/, scripts/, example/
 make check   # lint + mutable class-attr guard
 make test    # check + pytest with coverage (>= 90%; branch coverage enabled)
 ```
