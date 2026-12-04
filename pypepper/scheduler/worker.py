@@ -25,19 +25,21 @@ _FOLLOW_WITHOUT_RUN = frozenset(
 
 
 def _follow_durable_status(job: Job, status: str) -> None:
-    job._fsm.restore(State(Status(status)))
-    job.status = status
+    with job._lock:
+        job._fsm.restore(State(Status(status)))
+        job.status = status
 
 
 def _force_failed_lifecycle(job: Job) -> None:
     """Move the FSM to Failed. ``FAIL`` is InProgress-only; otherwise restore."""
-    if job._current_status() == Status.FAILED.value:
-        return
-    try:
-        job.apply_event(events.FAIL)
-    except Exception:
-        job._fsm.restore(State(Status.FAILED))
-        job.status = Status.FAILED.value
+    with job._lock:
+        if job._current_status() == Status.FAILED.value:
+            return
+        try:
+            job.apply_event(events.FAIL)
+        except Exception:
+            job._fsm.restore(State(Status.FAILED))
+            job.status = Status.FAILED.value
 
 
 def _persist_failed_snapshot(job: Job) -> None:
@@ -147,7 +149,7 @@ class Worker:
                 f"Job re-enqueued after RUN persist restore: id={job.id}, channel_id={job.channel_id}"
             ) from save_exc
         reason = "full" if result == SEND_FULL else "stopped"
-        _mark_undeliverable_failed(job)
+        await asyncio.to_thread(_mark_undeliverable_failed, job)
         raise JobRedeliveryError(
             f"Job RUN persist restore could not re-enqueue "
             f"(channel {reason}): id={job.id}, channel_id={job.channel_id}",
@@ -165,11 +167,11 @@ class Worker:
         try:
             if job.is_cancelled():
                 raise RuntimeError(f"Job already cancelled: id={job.id}")
-            _persist_failed_snapshot(job)
+            await asyncio.to_thread(_persist_failed_snapshot, job)
         except Exception as fail_save_exc:
             if job.is_cancelled():
                 try:
-                    _ensure_cancelled_persisted(job)
+                    await asyncio.to_thread(_ensure_cancelled_persisted, job)
                 except Exception as cancel_save_exc:
                     log.error(
                         f"Job RUN persist failed: id={job.id}, error={save_exc}; "
@@ -194,15 +196,19 @@ class Worker:
     async def _process(self, job: Job) -> None:
         if job.is_cancelled():
             log.info(f"Job already cancelled, skip: id={job.id}")
-            _ensure_cancelled_persisted_logged(job)
+            await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
             return
 
-        prev_state = job._fsm.current()
-        prev_status = job.status
+        with job._lock:
+            prev_state = job._fsm.current()
+            prev_status = job.status
 
         try:
-            if Job.get_saved(job.id) is None and not job.save() and Job.get_saved(job.id) is None:
-                raise RuntimeError(f"Job Scheduled persist failed before RUN: id={job.id}")
+            existing = await asyncio.to_thread(Job.get_saved, job.id)
+            if existing is None:
+                healed = await asyncio.to_thread(job.save)
+                if not healed and await asyncio.to_thread(Job.get_saved, job.id) is None:
+                    raise RuntimeError(f"Job Scheduled persist failed before RUN: id={job.id}")
         except Exception as heal_exc:
             log.error(f"Job missing Scheduled snapshot before RUN: id={job.id}, error={heal_exc}")
             await self._fail_or_restore_after_run_persist(job, prev_state, prev_status, heal_exc)
@@ -210,18 +216,18 @@ class Worker:
 
         job.apply_event(events.RUN)
         try:
-            applied = job.save()
+            applied = await asyncio.to_thread(job.save)
         except Exception as save_exc:
             await self._fail_or_restore_after_run_persist(job, prev_state, prev_status, save_exc)
             return
 
         if not applied:
-            durable = Job.get_saved(job.id)
+            durable = await asyncio.to_thread(Job.get_saved, job.id)
             durable_status = None if durable is None else durable.status
             if durable_status == Status.CANCELLED.value:
                 if not job.is_cancelled():
                     job.apply_event(events.CANCEL)
-                _ensure_cancelled_persisted_logged(job)
+                await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
                 return
             if durable_status in _FOLLOW_WITHOUT_RUN:
                 _follow_durable_status(job, durable_status)
@@ -241,17 +247,17 @@ class Worker:
             for workflow in workflows:
                 if job.is_cancelled():
                     log.info(f"Job cancelled between workflows: id={job.id}")
-                    _ensure_cancelled_persisted_logged(job)
+                    await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
                     return
                 # Workflow.run is sync; run it in a worker thread.
                 await asyncio.to_thread(workflow.run)
         except Exception as e:
             if job.is_cancelled():
                 log.info(f"Job cancelled (workflow error ignored): id={job.id}, error={e}")
-                _ensure_cancelled_persisted_logged(job, cause=e)
+                await asyncio.to_thread(_ensure_cancelled_persisted_logged, job, cause=e)
                 return
             try:
-                _transition_and_save_terminal(job, events.FAIL)
+                await asyncio.to_thread(_transition_and_save_terminal, job, events.FAIL)
             except Exception as save_exc:
                 log.error(
                     f"Job failed: id={job.id}, error={e}; "
@@ -263,11 +269,11 @@ class Worker:
 
         if job.is_cancelled():
             log.info(f"Job cancelled before complete: id={job.id}")
-            _ensure_cancelled_persisted_logged(job)
+            await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
             return
 
         try:
-            _transition_and_save_terminal(job, events.COMPLETE)
+            await asyncio.to_thread(_transition_and_save_terminal, job, events.COMPLETE)
         except Exception as save_exc:
             log.error(
                 f"Job completed but terminal persist failed: id={job.id}; "

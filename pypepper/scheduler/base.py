@@ -5,6 +5,8 @@ from abc import ABCMeta
 from pypepper.common.context import Context
 from pypepper.scheduler.tag import Tag
 
+CANCEL_EVENT_KEY = "pypepper.scheduler.cancel_event"
+
 
 class IBase(metaclass=ABCMeta):
     id: str

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from abc import ABCMeta, abstractmethod
 from collections.abc import Callable, MutableMapping
-from threading import Event, Lock
+from threading import Event, Lock, RLock
 from typing import Any
 
 from pypepper.common.context import Context
@@ -15,13 +15,12 @@ from pypepper.common.utils.time import get_utc_datetime
 from pypepper.event.interfaces import IEvent
 from pypepper.fsm.interfaces import IState
 from pypepper.scheduler import events
-from pypepper.scheduler.base import IBase
+from pypepper.scheduler.base import CANCEL_EVENT_KEY, IBase
 from pypepper.scheduler.channel import SEND_OK, SEND_STOPPED, Channel, manager
 from pypepper.scheduler.status import Status
 from pypepper.scheduler.store import JobRecord, get_job_store
 from pypepper.scheduler.workflow import Workflow
 
-CANCEL_EVENT_KEY = "pypepper.scheduler.cancel_event"
 _DISPATCH_SAVE_ATTEMPTS = 3
 
 
@@ -253,19 +252,23 @@ class Job(IJob):
         self.created: str = now
         self.updated: str = now
         self.version: int = 1
+        self._lock = RLock()
+        self._persisted: bool = False
         self._cancel_event = Event()
         self.context.with_value(CANCEL_EVENT_KEY, self._cancel_event)
 
     def share_cancel_event(self) -> None:
         """Put this job's cancel Event on every task context (same object ``execute`` receives)."""
-        token = self._cancel_event
-        self.context.with_value(CANCEL_EVENT_KEY, token)
-        for workflow in self.workflows:
-            for task in workflow.tasks:
-                task.context.with_value(CANCEL_EVENT_KEY, token)
+        with self._lock:
+            token = self._cancel_event
+            self.context.with_value(CANCEL_EVENT_KEY, token)
+            for workflow in self.workflows:
+                for task in workflow.tasks:
+                    task.context.with_value(CANCEL_EVENT_KEY, token)
 
     def _current_status(self) -> str:
-        current = self._fsm.current()
+        with self._lock:
+            current = self._fsm.current()
         if current is None:
             return Status.UNKNOWN.value
         value = current.value
@@ -278,39 +281,45 @@ class Job(IJob):
 
     def restore_lifecycle(self, state: IState | None, status: str) -> None:
         """Restore FSM/`status` after schedule/enqueue failure or RUN-start persist failure."""
-        self._fsm.restore(state)
-        self.status = status
+        with self._lock:
+            self._fsm.restore(state)
+            self.status = status
 
     def apply_event(self, event: IEvent) -> None:
         """Apply an FSM event or raise if the transition is invalid."""
-        resp = self._fsm.on(event)
-        _raise_if_transition_failed(resp.error)
-        self.status = self._current_status()
+        with self._lock:
+            resp = self._fsm.on(event)
+            _raise_if_transition_failed(resp.error)
+            self.status = self._current_status()
 
     def cancel(self) -> None:
         """
         Cancel a Scheduled or InProgress job and persist Cancelled.
 
-        On ``save()`` failure the FSM stays Cancelled; retry ``job.save()`` only.
+        Validates and applies ``CANCEL`` before setting the cancel Event so an invalid
+        transition never pollutes the cancel token. On ``save()`` failure the FSM stays
+        Cancelled; retry ``job.save()`` only.
         """
-        self.share_cancel_event()
-        self._cancel_event.set()
-        self.apply_event(events.CANCEL)
+        with self._lock:
+            self.apply_event(events.CANCEL)
+            self._cancel_event.set()
+            self.share_cancel_event()
         self.save()
 
     def to_record(self) -> JobRecord:
         """Authoritative lifecycle snapshot from the FSM (may lead durable ``status``)."""
-        return JobRecord(
-            id=self.id,
-            category=self.category,
-            channel_id=self.channel_id,
-            status=self._current_status(),
-            created=self.created,
-            updated=self.updated,
-            workflow_count=len(self.workflows),
-            version=self.version,
-            payload=self._workflows_payload(),
-        )
+        with self._lock:
+            return JobRecord(
+                id=self.id,
+                category=self.category,
+                channel_id=self.channel_id,
+                status=self._current_status(),
+                created=self.created,
+                updated=self.updated,
+                workflow_count=len(self.workflows),
+                version=self.version,
+                payload=self._workflows_payload(),
+            )
 
     def _workflows_payload(self) -> dict[str, Any] | None:
         if not self.workflows:
@@ -399,6 +408,7 @@ class Job(IJob):
         job.created = record.created
         job.updated = record.updated
         job.version = record.version
+        job._persisted = True
         if record.payload:
             job.workflows = cls._workflows_from_payload(record.payload)
         return job
@@ -407,31 +417,50 @@ class Job(IJob):
         from pypepper.common.config import config as app_config
         from pypepper.scheduler.store.memory import InMemoryJobStore
 
-        app_config.ensure_scheduler_job_store_applied(
-            using_default_memory_store=isinstance(get_job_store(), InMemoryJobStore)
-        )
-        status = self._current_status()
-        updated = get_utc_datetime()
-        record = JobRecord(
-            id=self.id,
-            category=self.category,
-            channel_id=self.channel_id,
-            status=status,
-            created=self.created,
-            updated=updated,
-            workflow_count=len(self.workflows),
-            version=self.version,
-            payload=self._workflows_payload(),
-        )
         store = get_job_store()
+        app_config.ensure_scheduler_job_store_applied(using_default_memory_store=isinstance(store, InMemoryJobStore))
+        with self._lock:
+            status = self._current_status()
+            updated = get_utc_datetime()
+            expected_version = self.version
+            was_persisted = self._persisted
+            record = JobRecord(
+                id=self.id,
+                category=self.category,
+                channel_id=self.channel_id,
+                status=status,
+                created=self.created,
+                updated=updated,
+                workflow_count=len(self.workflows),
+                version=expected_version,
+                payload=self._workflows_payload(),
+            )
+
+        # Never hold self._lock across external store network/disk I/O.
         applied = store.put(record)
         if not applied:
-            log.debug(f"Job save skipped stale snapshot: id={self.id}, attempted={status}, version={self.version}")
+            log.debug(f"Job save skipped stale snapshot: id={self.id}, attempted={status}, version={expected_version}")
             return False
-        durable = store.get(self.id)
-        if durable is not None:
-            self.version = durable.version
-        self.updated = updated
+
+        next_version: int | None = None
+        mark_persisted = was_persisted
+        if was_persisted:
+            # Subsequent OCC update against an existing row deterministically increments version.
+            next_version = expected_version + 1
+        else:
+            durable = store.get(self.id)
+            if durable is not None:
+                next_version = durable.version
+                mark_persisted = True
+
+        with self._lock:
+            if self.version == expected_version:
+                if next_version is not None:
+                    self.version = next_version
+                if mark_persisted:
+                    self._persisted = True
+                self.updated = updated
+
         log.debug(f"Job saved: id={self.id}, channel_id={self.channel_id}, status={status}")
         return True
 

@@ -1,12 +1,14 @@
-"""MongoDB / mongoengine JobStore."""
+"""MongoDB JobStore backed by thread-safe PyMongo Collection handles."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from threading import Lock
 from typing import Any
 
 from mongoengine import DictField, Document, IntField, StringField, disconnect
 from mongoengine import connect as mongo_connect
-from mongoengine.context_managers import switch_db
+from mongoengine.connection import get_db
 from pymongo.errors import DuplicateKeyError
 
 from pypepper.helper.db import mongodb as mongodb_helper
@@ -14,13 +16,14 @@ from pypepper.scheduler.store.interfaces import IJobStore, JobRecord
 from pypepper.scheduler.store.lifecycle import existing_statuses_put_may_replace
 
 _DEFAULT_ALIAS = "pypepper_scheduler_jobs"
+COLLECTION_NAME = "scheduler_jobs"
 
 
 class SchedulerJobDoc(Document):
-    """mongoengine document for job snapshots."""
+    """Schema reference document for ``scheduler_jobs`` (CRUD uses PyMongo directly)."""
 
     meta = {
-        "collection": "scheduler_jobs",
+        "collection": COLLECTION_NAME,
         "strict": False,
         "db_alias": _DEFAULT_ALIAS,
     }
@@ -36,17 +39,18 @@ class SchedulerJobDoc(Document):
     payload = DictField(null=True)
 
 
-def _doc_to_record(doc: SchedulerJobDoc) -> JobRecord:
+def _dict_to_record(doc: Mapping[str, Any]) -> JobRecord:
+    raw_payload = doc.get("payload")
     return JobRecord(
-        id=str(doc.id),
-        category=doc.category,
-        channel_id=doc.channel_id,
-        status=doc.status,
-        created=doc.created,
-        updated=doc.updated,
-        workflow_count=int(doc.workflow_count or 0),
-        version=int(doc.version or 1),
-        payload=dict(doc.payload) if doc.payload else None,
+        id=str(doc["_id"]),
+        category=doc.get("category"),
+        channel_id=str(doc["channel_id"]),
+        status=str(doc["status"]),
+        created=str(doc["created"]),
+        updated=str(doc["updated"]),
+        workflow_count=int(doc.get("workflow_count") or 0),
+        version=int(doc.get("version") or 1),
+        payload=dict(raw_payload) if isinstance(raw_payload, Mapping) and raw_payload else None,
     )
 
 
@@ -64,7 +68,7 @@ class MongoJobStore(IJobStore):
             auth_source=kwargs.get("auth_source") or "admin",
             uuid_representation=kwargs.get("uuid_representation") or "standard",
         )
-        self._alias = kwargs.get("alias") or _DEFAULT_ALIAS
+        self._alias: str = kwargs.get("alias") or _DEFAULT_ALIAS
         if not cfg.uri and not (cfg.username and cfg.password and cfg.host and cfg.db):
             raise ValueError("mongodb job store requires uri=... or username, password, host, and db")
         try:
@@ -88,7 +92,7 @@ class MongoJobStore(IJobStore):
             mongo_connect(
                 host=cfg.uri,
                 alias=self._alias,
-                uuidRepresentation="standard",
+                uuidRepresentation=cfg.uuid_representation,
             )
         else:
             mongo_connect(
@@ -99,77 +103,83 @@ class MongoJobStore(IJobStore):
                 db=cfg.db,
                 authentication_source=cfg.auth_source,
                 alias=self._alias,
-                uuidRepresentation="standard",
+                uuidRepresentation=cfg.uuid_representation,
             )
+        # Lazily resolved, instance-local PyMongo Collection handle (thread-safe across aliases;
+        # avoids mongoengine.switch_db mutating class-level Document._meta["db_alias"]).
+        self._collection_lock = Lock()
+        self._collection: Any = None
+
+    def _get_collection(self) -> Any:
+        if self._collection is not None:
+            return self._collection
+        with self._collection_lock:
+            if self._collection is None:
+                self._collection = get_db(self._alias)[COLLECTION_NAME]
+            return self._collection
 
     def put(self, record: JobRecord) -> bool:
-        with switch_db(SchedulerJobDoc, self._alias):
-            collection = SchedulerJobDoc._get_collection()
-            next_version = record.version + 1
-            set_fields = {
-                "category": record.category,
-                "channel_id": record.channel_id,
-                "status": record.status,
-                "updated": record.updated,
-                "workflow_count": record.workflow_count,
-                "version": next_version,
-                "payload": record.payload,
-            }
-            allowed = list(existing_statuses_put_may_replace(record.status))
-            filt = {"_id": record.id, "status": {"$in": allowed}, "version": record.version}
-            result = collection.update_one(filt, {"$set": set_fields}, upsert=False)
-            if result.matched_count:
-                return True
-            doc = {
-                "_id": record.id,
-                "category": record.category,
-                "channel_id": record.channel_id,
-                "status": record.status,
-                "created": record.created,
-                "updated": record.updated,
-                "workflow_count": record.workflow_count,
-                "version": record.version,
-                "payload": record.payload,
-            }
-            try:
-                collection.insert_one(doc)
-                return True
-            except DuplicateKeyError as dke:
-                # Concurrent first-insert, fence skip, or version conflict.
-                from pypepper.common.log import log
+        collection = self._get_collection()
+        next_version = record.version + 1
+        set_fields = {
+            "category": record.category,
+            "channel_id": record.channel_id,
+            "status": record.status,
+            "updated": record.updated,
+            "workflow_count": record.workflow_count,
+            "version": next_version,
+            "payload": record.payload,
+        }
+        allowed = list(existing_statuses_put_may_replace(record.status))
+        filt = {"_id": record.id, "status": {"$in": allowed}, "version": record.version}
+        result = collection.update_one(filt, {"$set": set_fields}, upsert=False)
+        if result.matched_count:
+            return True
+        doc = {
+            "_id": record.id,
+            "category": record.category,
+            "channel_id": record.channel_id,
+            "status": record.status,
+            "created": record.created,
+            "updated": record.updated,
+            "workflow_count": record.workflow_count,
+            "version": record.version,
+            "payload": record.payload,
+        }
+        try:
+            collection.insert_one(doc)
+            return True
+        except DuplicateKeyError as dke:
+            # Concurrent first-insert, fence skip, or version conflict.
+            from pypepper.common.log import log
 
-                retry = collection.update_one(filt, {"$set": set_fields}, upsert=False)
-                if retry.matched_count:
-                    log.warn(f"MongoJobStore.put DuplicateKeyError retry $set-only: id={record.id}")
-                    return True
-                existing = collection.find_one({"_id": record.id})
-                if existing is None:
-                    raise RuntimeError(
-                        f"MongoJobStore.put: document missing after DuplicateKeyError (id={record.id})"
-                    ) from dke
-                log.debug(
-                    f"MongoJobStore.put skipped: id={record.id}, "
-                    f"attempted={record.status}, durable={existing.get('status')}"
-                )
-                return False
+            retry = collection.update_one(filt, {"$set": set_fields}, upsert=False)
+            if retry.matched_count:
+                log.warn(f"MongoJobStore.put DuplicateKeyError retry $set-only: id={record.id}")
+                return True
+            existing = collection.find_one({"_id": record.id})
+            if existing is None:
+                raise RuntimeError(
+                    f"MongoJobStore.put: document missing after DuplicateKeyError (id={record.id})"
+                ) from dke
+            log.debug(
+                f"MongoJobStore.put skipped: id={record.id}, "
+                f"attempted={record.status}, durable={existing.get('status')}"
+            )
+            return False
 
     def get(self, job_id: str) -> JobRecord | None:
-        with switch_db(SchedulerJobDoc, self._alias):
-            doc = SchedulerJobDoc.objects(id=job_id).first()
-            if doc is None:
-                return None
-            return _doc_to_record(doc)
+        doc = self._get_collection().find_one({"_id": job_id})
+        if doc is None:
+            return None
+        return _dict_to_record(doc)
 
     def delete(self, job_id: str) -> None:
-        with switch_db(SchedulerJobDoc, self._alias):
-            SchedulerJobDoc.objects(id=job_id).delete()
+        self._get_collection().delete_one({"_id": job_id})
 
     def list(self, channel_id: str | None = None) -> list[JobRecord]:
-        with switch_db(SchedulerJobDoc, self._alias):
-            qs = SchedulerJobDoc.objects
-            qs = qs(channel_id=channel_id) if channel_id is not None else qs()
-            return [_doc_to_record(doc) for doc in qs]
+        query = {"channel_id": channel_id} if channel_id is not None else {}
+        return [_dict_to_record(doc) for doc in self._get_collection().find(query)]
 
     def clear(self) -> None:
-        with switch_db(SchedulerJobDoc, self._alias):
-            SchedulerJobDoc.objects.delete()
+        self._get_collection().delete_many({})
