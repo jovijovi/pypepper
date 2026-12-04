@@ -12,7 +12,7 @@ from mongoengine.connection import get_db
 from pymongo.errors import DuplicateKeyError
 
 from pypepper.helper.db import mongodb as mongodb_helper
-from pypepper.scheduler.store.interfaces import IJobStore, JobRecord
+from pypepper.scheduler.store.interfaces import IJobStore, JobRecord, validate_list_pagination
 from pypepper.scheduler.store.lifecycle import existing_statuses_put_may_replace
 
 _DEFAULT_ALIAS = "pypepper_scheduler_jobs"
@@ -177,9 +177,23 @@ class MongoJobStore(IJobStore):
     def delete(self, job_id: str) -> None:
         self._get_collection().delete_one({"_id": job_id})
 
-    def list(self, channel_id: str | None = None) -> list[JobRecord]:
+    def list(
+        self,
+        channel_id: str | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[JobRecord]:
+        validate_list_pagination(limit, offset)
+        if limit == 0:
+            return []
         query = {"channel_id": channel_id} if channel_id is not None else {}
-        return [_dict_to_record(doc) for doc in self._get_collection().find(query)]
+        cursor = self._get_collection().find(query).sort([("created", 1), ("_id", 1)])
+        if offset > 0:
+            cursor = cursor.skip(offset)
+        if limit is not None:
+            cursor = cursor.limit(limit)
+        return [_dict_to_record(doc) for doc in cursor]
 
     def clear(self) -> None:
         self._get_collection().delete_many({})

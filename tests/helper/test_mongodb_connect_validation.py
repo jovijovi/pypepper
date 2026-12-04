@@ -40,3 +40,26 @@ def test_mongodb_connect_uses_discrete_fields(monkeypatch):
         "authentication_source": "admin",
         "uuidRepresentation": "standard",
     }
+
+
+def test_mongodb_connect_forwards_custom_uuid_representation(monkeypatch):
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(mongodb, "connect_db", lambda **kwargs: calls.append(kwargs))
+
+    mongodb.connect(
+        mongodb.Config(
+            uri="mongodb://u:p@localhost:27017/app",
+            uuid_representation="pythonLegacy",
+        )
+    )
+    mongodb.connect(
+        mongodb.Config(
+            username="u",
+            password="p",
+            host="localhost",
+            db="app",
+            uuid_representation="csharpLegacy",
+        )
+    )
+    assert calls[0]["uuidRepresentation"] == "pythonLegacy"
+    assert calls[1]["uuidRepresentation"] == "csharpLegacy"

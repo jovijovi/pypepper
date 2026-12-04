@@ -828,3 +828,46 @@ def test_channel_full_then_retry_succeeds():
         assert Job.get_saved(job.id).status == Status.SCHEDULED.value
     finally:
         manager.remove(channel_id)
+
+
+def test_memory_store_list_pagination_and_validation():
+    store = get_job_store()
+    for job_id, created in (
+        ("job-z", "2026-01-01T00:00:02"),
+        ("job-b", "2026-01-01T00:00:01"),
+        ("job-a", "2026-01-01T00:00:01"),
+    ):
+        store.put(
+            JobRecord(
+                id=job_id,
+                category="c",
+                channel_id="ch-page",
+                status=Status.SCHEDULED.value,
+                created=created,
+                updated=created,
+            )
+        )
+    store.put(
+        JobRecord(
+            id="job-other",
+            category="c",
+            channel_id="ch-other",
+            status=Status.SCHEDULED.value,
+            created="2026-01-01T00:00:00",
+            updated="2026-01-01T00:00:00",
+        )
+    )
+
+    # Equal-created rows tie-break deterministically by id.
+    ordered = [r.id for r in store.list(channel_id="ch-page")]
+    assert ordered == ["job-a", "job-b", "job-z"]
+    assert [r.id for r in store.list(channel_id="ch-page", limit=2)] == ["job-a", "job-b"]
+    assert [r.id for r in store.list(channel_id="ch-page", limit=2, offset=1)] == ["job-b", "job-z"]
+    assert [r.id for r in store.list(channel_id="ch-page", offset=2)] == ["job-z"]
+    assert store.list(channel_id="ch-page", offset=10) == []
+    assert store.list(channel_id="ch-page", limit=0) == []
+
+    with pytest.raises(ValueError, match="offset"):
+        store.list(offset=-1)
+    with pytest.raises(ValueError, match="limit"):
+        store.list(limit=-1)

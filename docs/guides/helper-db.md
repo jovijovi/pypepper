@@ -66,6 +66,9 @@ mongodb.close()
 
 Without `uri`, `connect` requires `username`, `password`, `host`, and `db` (same
 rule as the SQL/Mongo job stores) and raises `ValueError` if they are missing.
+`mysql.ping(conn)` and `postgres.ping(conn)` execute a real `SELECT 1` health check
+(returning `False` when closed or disconnected). `mongodb.connect(cfg)` forwards
+`cfg.uuid_representation` to `mongoengine`.
 
 !!! tip
     Prefer environment-specific secrets outside the repo. The devenv passwords are for local/CI only.

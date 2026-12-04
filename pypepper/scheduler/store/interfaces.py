@@ -22,6 +22,14 @@ class JobRecord:
     payload: dict[str, Any] | None = None
 
 
+def validate_list_pagination(limit: int | None, offset: int) -> None:
+    """Validate optional ``limit`` and ``offset`` arguments for ``IJobStore.list``."""
+    if offset < 0:
+        raise ValueError("offset must be >= 0")
+    if limit is not None and limit < 0:
+        raise ValueError("limit must be >= 0")
+
+
 class IJobStore(metaclass=ABCMeta):
     """Pluggable persistence for JobRecord snapshots."""
 
@@ -51,7 +59,20 @@ class IJobStore(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def list(self, channel_id: str | None = None) -> list[JobRecord]:
+    def list(
+        self,
+        channel_id: str | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[JobRecord]:
+        """
+        Return job snapshots ordered deterministically by ``(created, id)``.
+
+        Optionally filters by ``channel_id`` and paginates via ``offset`` (>= 0)
+        and ``limit`` (>= 0, or ``None`` for all remaining rows). Raises
+        ``ValueError`` if ``limit`` or ``offset`` is negative.
+        """
         pass
 
     @abstractmethod

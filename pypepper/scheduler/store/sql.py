@@ -5,16 +5,30 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from sqlalchemy import Column, Integer, MetaData, String, Table, Text, and_, create_engine, inspect, select, text
+from sqlalchemy import (
+    Column,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    and_,
+    create_engine,
+    inspect,
+    select,
+    text,
+)
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
 from pypepper.helper.db import mysql, postgres
 from pypepper.helper.db.uri import build_mysql_uri, build_postgres_uri
-from pypepper.scheduler.store.interfaces import IJobStore, JobRecord
+from pypepper.scheduler.store.interfaces import IJobStore, JobRecord, validate_list_pagination
 from pypepper.scheduler.store.lifecycle import existing_statuses_put_may_replace
 
 TABLE_NAME = "scheduler_jobs"
+CHANNEL_INDEX_NAME = "idx_scheduler_jobs_channel_id"
 
 _metadata = MetaData()
 
@@ -31,6 +45,7 @@ scheduler_jobs = Table(
     Column("version", Integer, nullable=False, default=1),
     Column("payload", Text, nullable=True),
 )
+_channel_index = Index(CHANNEL_INDEX_NAME, scheduler_jobs.c.channel_id)
 
 
 def _engine_from_config(backend: Literal["postgres", "mysql"], **kwargs: Any) -> Engine:
@@ -45,11 +60,9 @@ def _engine_from_config(backend: Literal["postgres", "mysql"], **kwargs: Any) ->
             sslmode=kwargs.get("sslmode"),
         )
         if cfg.uri:
-            return create_engine(cfg.uri)
-        if not (cfg.username and cfg.password and cfg.host and cfg.db):
-            raise ValueError("postgres job store requires uri=... or username, password, host, and db")
-        return create_engine(
-            build_postgres_uri(
+            uri = cfg.uri
+        elif cfg.username and cfg.password and cfg.host and cfg.db:
+            uri = build_postgres_uri(
                 username=cfg.username,
                 password=cfg.password,
                 host=cfg.host,
@@ -57,7 +70,9 @@ def _engine_from_config(backend: Literal["postgres", "mysql"], **kwargs: Any) ->
                 db=cfg.db,
                 sslmode=cfg.sslmode,
             )
-        )
+        else:
+            raise ValueError("postgres job store requires uri=... or username, password, host, and db")
+        return create_engine(uri, pool_pre_ping=True)
 
     mysql_cfg = mysql.Config(
         uri=kwargs.get("uri"),
@@ -69,11 +84,9 @@ def _engine_from_config(backend: Literal["postgres", "mysql"], **kwargs: Any) ->
         charset=kwargs.get("charset") or "utf8mb4",
     )
     if mysql_cfg.uri:
-        return create_engine(mysql_cfg.uri)
-    if not (mysql_cfg.username and mysql_cfg.password and mysql_cfg.host and mysql_cfg.db):
-        raise ValueError("mysql job store requires uri=... or username, password, host, and db")
-    return create_engine(
-        build_mysql_uri(
+        uri = mysql_cfg.uri
+    elif mysql_cfg.username and mysql_cfg.password and mysql_cfg.host and mysql_cfg.db:
+        uri = build_mysql_uri(
             username=mysql_cfg.username,
             password=mysql_cfg.password,
             host=mysql_cfg.host,
@@ -81,7 +94,9 @@ def _engine_from_config(backend: Literal["postgres", "mysql"], **kwargs: Any) ->
             db=mysql_cfg.db,
             charset=mysql_cfg.charset,
         )
-    )
+    else:
+        raise ValueError("mysql job store requires uri=... or username, password, host, and db")
+    return create_engine(uri, pool_pre_ping=True)
 
 
 def _dumps_payload(payload: dict[str, Any] | None) -> str | None:
@@ -133,10 +148,17 @@ def _ensure_schema(engine: Engine) -> None:
     if TABLE_NAME not in inspector.get_table_names():
         return
     names = {c["name"] for c in inspector.get_columns(TABLE_NAME)}
-    if "payload" in names:
-        return
-    with engine.begin() as conn:
-        conn.execute(text(f"ALTER TABLE {TABLE_NAME} ADD COLUMN payload TEXT"))
+    if "payload" not in names:
+        with engine.begin() as conn:
+            conn.execute(text(f"ALTER TABLE {TABLE_NAME} ADD COLUMN payload TEXT"))
+
+    existing_indexes = inspector.get_indexes(TABLE_NAME)
+    has_channel_idx = any(
+        idx.get("name") == CHANNEL_INDEX_NAME or list(idx.get("column_names") or []) == ["channel_id"]
+        for idx in existing_indexes
+    )
+    if not has_channel_idx:
+        _channel_index.create(engine, checkfirst=True)
 
 
 class SqlJobStore(IJobStore):
@@ -197,10 +219,24 @@ class SqlJobStore(IJobStore):
         with self._engine.begin() as conn:
             conn.execute(scheduler_jobs.delete().where(scheduler_jobs.c.id == job_id))
 
-    def list(self, channel_id: str | None = None) -> list[JobRecord]:
+    def list(
+        self,
+        channel_id: str | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[JobRecord]:
+        validate_list_pagination(limit, offset)
+        if limit == 0:
+            return []
         stmt = select(scheduler_jobs)
         if channel_id is not None:
             stmt = stmt.where(scheduler_jobs.c.channel_id == channel_id)
+        stmt = stmt.order_by(scheduler_jobs.c.created, scheduler_jobs.c.id)
+        if offset > 0:
+            stmt = stmt.offset(offset)
+        if limit is not None:
+            stmt = stmt.limit(limit)
         with self._engine.connect() as conn:
             rows = conn.execute(stmt).fetchall()
         return [_row_to_record(row) for row in rows]
@@ -208,3 +244,17 @@ class SqlJobStore(IJobStore):
     def clear(self) -> None:
         with self._engine.begin() as conn:
             conn.execute(scheduler_jobs.delete())
+
+    def dispose(self) -> None:
+        """Dispose the underlying SQLAlchemy connection pool."""
+        self._engine.dispose()
+
+    def close(self) -> None:
+        """Alias for ``dispose()``."""
+        self.dispose()
+
+    def __enter__(self) -> SqlJobStore:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.dispose()

@@ -58,11 +58,20 @@ class _NonMemoryStore(IJobStore):
     def delete(self, job_id: str) -> None:
         self._rows.pop(job_id, None)
 
-    def list(self, channel_id: str | None = None) -> list[JobRecord]:
+    def list(
+        self,
+        channel_id: str | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[JobRecord]:
         rows = list(self._rows.values())
-        if channel_id is None:
-            return rows
-        return [r for r in rows if r.channel_id == channel_id]
+        if channel_id is not None:
+            rows = [r for r in rows if r.channel_id == channel_id]
+        rows.sort(key=lambda r: (r.created, r.id))
+        if limit == 0:
+            return []
+        return rows[offset:] if limit is None else rows[offset : offset + limit]
 
     def clear(self) -> None:
         self._rows.clear()

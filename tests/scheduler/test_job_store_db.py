@@ -294,8 +294,14 @@ class _FailPutProxy(IJobStore):
     def delete(self, job_id: str) -> None:
         self._inner.delete(job_id)
 
-    def list(self, channel_id: str | None = None) -> list[JobRecord]:
-        return self._inner.list(channel_id)
+    def list(
+        self,
+        channel_id: str | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[JobRecord]:
+        return self._inner.list(channel_id, limit=limit, offset=offset)
 
     def clear(self) -> None:
         self._inner.clear()
@@ -353,3 +359,66 @@ def test_db_enqueue_failure_writes_nothing(backend: str, uri: str):
     finally:
         manager.remove(channel_id)
         inner.clear()
+
+
+@pytest.mark.parametrize(("backend", "uri"), _BACKENDS)
+def test_db_store_list_pagination_and_sql_index(backend: str, uri: str):
+    from sqlalchemy import inspect
+
+    from pypepper.scheduler.store.sql import CHANNEL_INDEX_NAME, TABLE_NAME, SqlJobStore
+
+    store = configure_job_store(backend, uri=uri)
+    store.clear()
+    try:
+        for job_id, created in (
+            (f"pg-{backend}-c", "2026-01-01T00:00:02Z"),
+            (f"pg-{backend}-b", "2026-01-01T00:00:01Z"),
+            (f"pg-{backend}-a", "2026-01-01T00:00:01Z"),
+        ):
+            assert (
+                store.put(
+                    JobRecord(
+                        id=job_id,
+                        category="page",
+                        channel_id=f"ch-page-{backend}",
+                        status=Status.SCHEDULED.value,
+                        created=created,
+                        updated=created,
+                    )
+                )
+                is True
+            )
+
+        ch = f"ch-page-{backend}"
+        assert [r.id for r in store.list(channel_id=ch)] == [
+            f"pg-{backend}-a",
+            f"pg-{backend}-b",
+            f"pg-{backend}-c",
+        ]
+        assert [r.id for r in store.list(channel_id=ch, limit=2)] == [
+            f"pg-{backend}-a",
+            f"pg-{backend}-b",
+        ]
+        assert [r.id for r in store.list(channel_id=ch, limit=2, offset=1)] == [
+            f"pg-{backend}-b",
+            f"pg-{backend}-c",
+        ]
+        assert [r.id for r in store.list(channel_id=ch, offset=2)] == [f"pg-{backend}-c"]
+        assert store.list(channel_id=ch, offset=10) == []
+        assert store.list(channel_id=ch, limit=0) == []
+
+        with pytest.raises(ValueError, match="offset"):
+            store.list(offset=-1)
+        with pytest.raises(ValueError, match="limit"):
+            store.list(limit=-1)
+
+        if isinstance(store, SqlJobStore):
+            indexes = inspect(store._engine).get_indexes(TABLE_NAME)
+            assert any(
+                idx.get("name") == CHANNEL_INDEX_NAME or list(idx.get("column_names") or []) == ["channel_id"]
+                for idx in indexes
+            )
+    finally:
+        store.clear()
+        if isinstance(store, SqlJobStore):
+            store.dispose()
