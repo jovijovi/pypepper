@@ -242,16 +242,20 @@ async def test_connection_stats():
 
 
 @pytest.mark.asyncio
-async def test_last_event_id_replays_events_after_id():
+async def test_last_event_id_replays_events_after_id_within_same_scope():
     manager = SSEConnectionManager()
-    manager._event_log.clear()
-    publisher = await manager.connect(connection_id="sse-replay-pub")
+    manager.clear_replay_log()
+    publisher = await manager.connect(connection_id="sse-replay-pub", replay_scope="orders")
     await publisher.send(SSEEvent(data={"n": 1}, id="replay-1"))
     await publisher.send(SSEEvent(data={"n": 2}, event="tick"))
     await publisher.send(SSEEvent(data={"n": 3}, id="replay-3"))
     await manager.disconnect("sse-replay-pub")
 
-    resumed = await manager.connect(connection_id="sse-replay-sub", last_event_id="replay-1")
+    resumed = await manager.connect(
+        connection_id="sse-replay-sub",
+        last_event_id="replay-1",
+        replay_scope="orders",
+    )
     first = await asyncio.wait_for(resumed._queue.get(), timeout=1.0)
     assert first.id == "replay-3"
     assert resumed._queue.empty()
@@ -259,51 +263,139 @@ async def test_last_event_id_replays_events_after_id():
 
 
 @pytest.mark.asyncio
+async def test_last_event_id_disabled_when_replay_scope_omitted():
+    manager = SSEConnectionManager()
+    manager.clear_replay_log()
+    publisher = await manager.connect(connection_id="sse-no-scope-pub")
+    await publisher.send(SSEEvent(data={"n": 1}, id="ns-1"))
+    await publisher.send(SSEEvent(data={"n": 2}, id="ns-2"))
+    await manager.disconnect("sse-no-scope-pub")
+
+    resumed = await manager.connect(connection_id="sse-no-scope-sub", last_event_id="ns-1")
+    assert resumed._queue.empty()
+    await manager.disconnect("sse-no-scope-sub")
+
+
+@pytest.mark.asyncio
+async def test_last_event_id_is_isolated_across_scopes():
+    manager = SSEConnectionManager()
+    manager.clear_replay_log()
+    pub_a = await manager.connect(connection_id="sse-tenant-a", replay_scope="tenant-a")
+    await pub_a.send(SSEEvent(data={"secret": "a1"}, id="evt-1"))
+    await pub_a.send(SSEEvent(data={"secret": "a2"}, id="evt-2"))
+    await manager.disconnect("sse-tenant-a")
+
+    sub_b = await manager.connect(
+        connection_id="sse-tenant-b",
+        last_event_id="evt-1",
+        replay_scope="tenant-b",
+    )
+    assert sub_b._queue.empty()
+    await manager.disconnect("sse-tenant-b")
+
+
+@pytest.mark.asyncio
+async def test_broadcast_scoped_filters_connections_and_records_only_in_scope():
+    manager = SSEConnectionManager()
+    manager.clear_replay_log()
+    conn_a = await manager.connect(connection_id="bcast-a", replay_scope="room-a")
+    conn_b = await manager.connect(connection_id="bcast-b", replay_scope="room-b")
+
+    count = await manager.broadcast(SSEEvent(data={"msg": "hi-a"}, id="a-1"), replay_scope="room-a")
+    assert count == 1
+    evt_a = await asyncio.wait_for(conn_a._queue.get(), timeout=1.0)
+    assert evt_a.id == "a-1"
+    assert conn_b._queue.empty()
+
+    await manager.broadcast(SSEEvent(data={"msg": "hi-a2"}, id="a-2"), replay_scope="room-a")
+    assert [e.id for e in manager.events_after("a-1", scope="room-a")] == ["a-2"]
+    assert manager.events_after("a-1", scope="room-b") == []
+
+    await manager.disconnect("bcast-a")
+    await manager.disconnect("bcast-b")
+
+
+@pytest.mark.asyncio
 async def test_last_event_id_unknown_does_not_pretend_history():
     manager = SSEConnectionManager()
-    manager._event_log.clear()
-    publisher = await manager.connect(connection_id="sse-replay-unknown-pub")
+    manager.clear_replay_log()
+    publisher = await manager.connect(connection_id="sse-replay-unknown-pub", replay_scope="live")
     await publisher.send(SSEEvent(data={"n": 1}, id="live-1"))
     await manager.disconnect("sse-replay-unknown-pub")
 
-    resumed = await manager.connect(connection_id="sse-replay-unknown-sub", last_event_id="missing")
+    resumed = await manager.connect(
+        connection_id="sse-replay-unknown-sub",
+        last_event_id="missing",
+        replay_scope="live",
+    )
     assert resumed._queue.empty()
     await manager.disconnect("sse-replay-unknown-sub")
 
 
-def test_record_event_ignores_events_without_id():
+def test_record_event_ignores_missing_id_or_scope_and_bounds_scopes(monkeypatch):
     manager = SSEConnectionManager()
-    manager._event_log.clear()
-    manager.record_event(SSEEvent(data={"n": 1}))
-    assert list(manager._event_log) == []
+    manager.clear_replay_log()
+    manager.record_event(SSEEvent(data={"n": 1}), scope="s1")
+    manager.record_event(SSEEvent(data={"n": 1}, id="e1"), scope="")
+    assert manager._event_logs == {}
+    assert manager.events_after("", scope="s1") == []
+    assert manager.events_after("e1", scope="") == []
+
+    monkeypatch.setattr(manager, "EVENT_SCOPE_MAX", 2)
+    manager.record_event(SSEEvent(data={"n": 1}, id="e1"), scope="s1")
+    manager.record_event(SSEEvent(data={"n": 2}, id="e2"), scope="s2")
+    manager.record_event(SSEEvent(data={"n": 3}, id="e3"), scope="s3")
+    assert list(manager._event_logs.keys()) == ["s2", "s3"]
+    manager.clear_replay_log("s2")
+    assert list(manager._event_logs.keys()) == ["s3"]
 
 
 @pytest.mark.asyncio
-async def test_broadcast_without_id_does_not_record():
+async def test_broadcast_without_scope_does_not_record():
     manager = SSEConnectionManager()
-    manager._event_log.clear()
-    await manager.connect(connection_id="sse-bcast-no-id")
-    count = await manager.broadcast(SSEEvent(data={"x": 1}, event="tick"))
+    manager.clear_replay_log()
+    await manager.connect(connection_id="sse-bcast-no-scope")
+    count = await manager.broadcast(SSEEvent(data={"x": 1}, event="tick", id="no-rec"))
     assert count == 1
-    assert list(manager._event_log) == []
-    await manager.disconnect("sse-bcast-no-id")
+    assert manager._event_logs == {}
+    await manager.disconnect("sse-bcast-no-scope")
 
 
 @pytest.mark.asyncio
 async def test_last_event_id_replay_stops_when_queue_full(monkeypatch):
     monkeypatch.setattr(SSEConnection, "max_queue_size", classmethod(lambda cls: 1))
     manager = SSEConnectionManager()
-    manager._event_log.clear()
-    manager.record_event(SSEEvent(data={"n": 1}, id="full-1"))
-    manager.record_event(SSEEvent(data={"n": 2}, id="full-2"))
-    manager.record_event(SSEEvent(data={"n": 3}, id="full-3"))
+    manager.clear_replay_log()
+    manager.record_event(SSEEvent(data={"n": 1}, id="full-1"), scope="full")
+    manager.record_event(SSEEvent(data={"n": 2}, id="full-2"), scope="full")
+    manager.record_event(SSEEvent(data={"n": 3}, id="full-3"), scope="full")
 
-    resumed = await manager.connect(connection_id="sse-replay-full-sub", last_event_id="full-1")
+    resumed = await manager.connect(
+        connection_id="sse-replay-full-sub",
+        last_event_id="full-1",
+        replay_scope="full",
+    )
     assert resumed._queue.qsize() == 1
     first = resumed._queue.get_nowait()
     assert first.id == "full-2"
     assert resumed._queue.empty()
     await manager.disconnect("sse-replay-full-sub")
+
+
+@pytest.mark.asyncio
+async def test_connect_replaces_existing_id_at_capacity():
+    manager = SSEConnectionManager()
+    original_limit = manager.MAX_CONNECTIONS
+    try:
+        manager.MAX_CONNECTIONS = 1
+        old_conn = await manager.connect(connection_id="same-id", client_ip="10.0.0.2")
+        new_conn = await manager.connect(connection_id="same-id", client_ip="10.0.0.2")
+        assert old_conn.is_closed() is True
+        assert new_conn.is_closed() is False
+        assert manager.get_connection("same-id") is new_conn
+    finally:
+        manager.MAX_CONNECTIONS = original_limit
+        await manager.disconnect("same-id")
 
 
 if __name__ == "__main__":

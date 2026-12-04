@@ -31,12 +31,14 @@ class ISSEConnection(metaclass=ABCMeta):
     connection_id: str
     context: Context
     last_event_id: str | None
+    replay_scope: str | None
 
     @abstractmethod
-    async def send(self, event: ISSEEvent) -> bool:
+    async def send(self, event: ISSEEvent, *, record: bool = True) -> bool:
         """
         Send event to client
         :param event: SSE event
+        :param record: Whether to record into the connection's replay_scope buffer
         :return: True if sent successfully
         """
         pass
@@ -78,6 +80,7 @@ class ISSEConnectionManager(metaclass=ABCMeta):
         last_event_id: str | None = None,
         client_ip: str | None = None,
         api_key: str | None = None,
+        replay_scope: str | None = None,
     ) -> ISSEConnection:
         """
         Establish new SSE connection
@@ -85,15 +88,22 @@ class ISSEConnectionManager(metaclass=ABCMeta):
         :param last_event_id: Last received event ID (for reconnection)
         :param client_ip: Client IP address
         :param api_key: API key for authentication
+        :param replay_scope: Optional isolated replay bucket name for Last-Event-ID
         :return: SSE connection instance
         """
         pass
 
     @abstractmethod
-    async def disconnect(self, connection_id: str) -> None:
+    async def disconnect(
+        self,
+        connection_id: str,
+        *,
+        expected: ISSEConnection | None = None,
+    ) -> None:
         """
         Disconnect and remove connection
         :param connection_id: Connection ID
+        :param expected: If given, remove only when the registered connection is this exact instance
         """
         pass
 
@@ -115,10 +125,16 @@ class ISSEConnectionManager(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    async def broadcast(self, event: ISSEEvent) -> int:
+    async def broadcast(
+        self,
+        event: ISSEEvent,
+        *,
+        replay_scope: str | None = None,
+    ) -> int:
         """
-        Broadcast event to all active connections
+        Broadcast event to active connections (all, or filtered to ``replay_scope``)
         :param event: SSE event
+        :param replay_scope: Optional scope filter and replay bucket
         :return: Number of connections that received the event
         """
         pass

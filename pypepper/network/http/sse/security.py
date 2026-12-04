@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable
 from functools import wraps
 from hmac import compare_digest
@@ -11,7 +12,6 @@ from typing import Any
 
 from fastapi import HTTPException, Request, status
 
-from pypepper.common.cache import Cache
 from pypepper.common.config import config
 from pypepper.common.log import log
 
@@ -75,24 +75,34 @@ def reset_auth_disabled_warning() -> None:
 
 
 class SSESecurityManager:
-    """SSE Security Manager (API Key authentication + Rate limiting)."""
+    """SSE Security Manager (API Key authentication + fixed-window rate limiting)."""
+
+    RATE_LIMIT_WINDOW_SECONDS = 60.0
+    RATE_LIMIT_MAX_BUCKETS = 10000
 
     _instance: SSESecurityManager | None = None
     _init_lock = Lock()
-    _rate_limit_cache: Cache
+    _rate_limit_buckets: dict[str, tuple[float, int]]
     _rate_limit_lock: Lock
+    _clock: Callable[[], float]
 
     def __new__(cls) -> SSESecurityManager:
         with cls._init_lock:
             if cls._instance is None:
                 inst = super().__new__(cls)
-                inst._rate_limit_cache = Cache(maxsize=1000, ttl=60)
+                inst._rate_limit_buckets = {}
                 inst._rate_limit_lock = Lock()
+                inst._clock = time.monotonic
                 cls._instance = inst
             return cls._instance
 
     def __init__(self) -> None:
         pass
+
+    def reset_rate_limits(self) -> None:
+        """Clear all in-process rate-limit buckets (tests / process reset)."""
+        with self._rate_limit_lock:
+            self._rate_limit_buckets.clear()
 
     def _validate_api_key(self, api_key: str | None) -> bool:
         """Validate API Key; returns True if valid."""
@@ -111,20 +121,38 @@ class SSESecurityManager:
         return any(compare_digest(api_key, key) for key in valid_keys if isinstance(key, str))
 
     def _check_rate_limit(self, client_id: str) -> bool:
-        """Check rate limit (simple counter); returns True if within limit."""
+        """Check fixed-window rate limit (monotonic 60s window); returns True if within limit."""
         sse_config = config.get_yml_config().sse
 
         if not sse_config.rateLimit.enabled:
             return True
 
-        max_requests = sse_config.rateLimit.maxRequestsPerMinute
+        max_requests = int(sse_config.rateLimit.maxRequestsPerMinute)
+        if max_requests <= 0:
+            return False
+
         key = f"rate_limit:{client_id}"
+        now = self._clock()
+        window = self.RATE_LIMIT_WINDOW_SECONDS
 
         with self._rate_limit_lock:
-            count = self._rate_limit_cache.get(key) or 0
+            entry = self._rate_limit_buckets.get(key)
+            if entry is None or (now - entry[0]) >= window:
+                if len(self._rate_limit_buckets) >= self.RATE_LIMIT_MAX_BUCKETS:
+                    expired = [k for k, (ws, _) in self._rate_limit_buckets.items() if (now - ws) >= window]
+                    for k in expired:
+                        del self._rate_limit_buckets[k]
+                    if len(self._rate_limit_buckets) >= self.RATE_LIMIT_MAX_BUCKETS:
+                        oldest_key = min(self._rate_limit_buckets, key=lambda k: self._rate_limit_buckets[k][0])
+                        del self._rate_limit_buckets[oldest_key]
+                self._rate_limit_buckets[key] = (now, 1)
+                return True
+
+            window_start, count = entry
             if count >= max_requests:
                 return False
-            self._rate_limit_cache.set(key, count + 1)
+            # Keep original window_start so hits never extend the window.
+            self._rate_limit_buckets[key] = (window_start, count + 1)
             return True
 
     @staticmethod
