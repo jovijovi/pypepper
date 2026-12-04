@@ -60,9 +60,11 @@ tracing:
   enabled: false
   serviceName: pypepper
   console: false
+  recordQuery: false
   otlp:
     enabled: false
     endpoint: http://127.0.0.1:4318
+    batch: true
 
 # Scheduler job persistence (default memory). See docs/guides/scheduler.md
 scheduler:

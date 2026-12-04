@@ -34,7 +34,7 @@ def test_http_middleware_creates_server_span_with_request_id():
     shutdown()
 
 
-def test_http_middleware_records_query_and_server_error():
+def test_http_middleware_omits_query_by_default_and_records_server_error():
     exporter = InMemorySpanExporter()
     setup_for_tests(exporter, service_name="http-error-test")
 
@@ -48,16 +48,66 @@ def test_http_middleware_records_query_and_server_error():
 
     handlers.use_middleware(app)
     client = TestClient(app)
-    response = client.get("/boom?x=1", headers={"X-Request-ID": "req-err"})
+    response = client.get("/boom?secret=1", headers={"X-Request-ID": "req-err"})
     assert response.status_code == 500
 
     spans = [s for s in exporter.get_finished_spans() if s.kind == SpanKind.SERVER]
     assert len(spans) == 1
     span = spans[0]
-    assert span.attributes.get("url.query") == "x=1"
+    assert "url.query" not in span.attributes
     assert span.attributes.get("http.status_code") == 500
     assert span.attributes.get("request_id") == "req-err"
 
+    shutdown()
+
+
+def test_http_middleware_records_query_when_opted_in():
+    from pypepper.common.tracing import TracingMiddleware
+
+    exporter = InMemorySpanExporter()
+    setup_for_tests(exporter, service_name="http-query-optin")
+
+    app = FastAPI()
+    handlers._disable_fastapi_server_spans(app)
+
+    @app.get("/items")
+    def items():
+        return {"ok": True}
+
+    app.add_middleware(TracingMiddleware, record_query=True)
+    client = TestClient(app)
+    response = client.get("/items?x=1")
+    assert response.status_code == 200
+
+    spans = [s for s in exporter.get_finished_spans() if s.kind == SpanKind.SERVER]
+    assert len(spans) == 1
+    assert spans[0].attributes.get("url.query") == "x=1"
+    shutdown()
+
+
+def test_http_middleware_extracts_w3c_traceparent():
+    exporter = InMemorySpanExporter()
+    setup_for_tests(exporter, service_name="http-w3c-test")
+
+    app = FastAPI()
+    handlers.register_handlers(app)
+    handlers.use_middleware(app)
+
+    trace_id_hex = "4bf92f3577b34da6a3ce929d0e0e4736"
+    parent_span_hex = "00f067aa0ba902b7"
+    client = TestClient(app)
+    response = client.get(
+        "/ping",
+        headers={"traceparent": f"00-{trace_id_hex}-{parent_span_hex}-01"},
+    )
+    assert response.status_code == 200
+
+    spans = [s for s in exporter.get_finished_spans() if s.kind == SpanKind.SERVER]
+    assert len(spans) == 1
+    span = spans[0]
+    assert f"{span.context.trace_id:032x}" == trace_id_hex
+    assert span.parent is not None
+    assert f"{span.parent.span_id:016x}" == parent_span_hex
     shutdown()
 
 
