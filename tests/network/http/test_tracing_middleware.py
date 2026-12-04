@@ -131,3 +131,14 @@ def test_http_middleware_records_unhandled_exception():
     assert spans[0].status.status_code.name == "ERROR"
 
     shutdown()
+
+
+def test_http_handlers_skip_tracing_middleware_when_tracing_unavailable(monkeypatch):
+    from pypepper.common.tracing import setup as tracing_setup
+
+    monkeypatch.setattr(tracing_setup, "_HAS_OTEL", False)
+    app = FastAPI()
+    handlers.use_middleware(app)
+    middleware_names = [m.cls.__name__ for m in app.user_middleware]
+    assert "RequestIdMiddleware" in middleware_names
+    assert "TracingMiddleware" not in middleware_names

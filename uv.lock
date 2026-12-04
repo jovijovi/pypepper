@@ -52,19 +52,6 @@ wheels = [
 ]
 
 [[package]]
-name = "arrow"
-version = "1.4.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "python-dateutil" },
-    { name = "tzdata" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/b9/33/032cdc44182491aa708d06a68b62434140d8c50820a087fac7af37703357/arrow-1.4.0.tar.gz", hash = "sha256:ed0cc050e98001b8779e84d461b0098c4ac597e88704a655582b21d116e526d7", size = 152931, upload-time = "2025-10-18T17:46:46.761Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ed/c9/d7977eaacb9df673210491da99e6a247e93df98c715fc43fd136ce1d3d33/arrow-1.4.0-py3-none-any.whl", hash = "sha256:749f0769958ebdc79c173ff0b0670d59051a535fa26e8eba02953dc19eb43205", size = 68797, upload-time = "2025-10-18T17:46:45.663Z" },
-]
-
-[[package]]
 name = "ast-serialize"
 version = "0.13.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1891,21 +1878,41 @@ name = "pypepper"
 version = "0.7.5"
 source = { editable = "." }
 dependencies = [
-    { name = "arrow" },
     { name = "cachetools" },
     { name = "cryptography" },
-    { name = "fastapi" },
     { name = "loguru" },
+    { name = "python-box" },
+    { name = "pyyaml" },
+]
+
+[package.optional-dependencies]
+all = [
+    { name = "fastapi" },
     { name = "mongoengine" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pymysql" },
-    { name = "python-box" },
-    { name = "pyyaml" },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
+]
+http = [
+    { name = "fastapi" },
+    { name = "uvicorn" },
+]
+mongo = [
+    { name = "mongoengine" },
+]
+sql = [
+    { name = "psycopg", extra = ["binary"] },
+    { name = "pymysql" },
+    { name = "sqlalchemy" },
+]
+tracing = [
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-exporter-otlp-proto-http" },
+    { name = "opentelemetry-sdk" },
 ]
 
 [package.dev-dependencies]
@@ -1929,22 +1936,23 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "arrow", specifier = "~=1.4.0" },
     { name = "cachetools", specifier = "~=8.0.5" },
     { name = "cryptography", specifier = "~=51.0.0" },
-    { name = "fastapi", specifier = "~=0.165.1" },
+    { name = "fastapi", marker = "extra == 'http'", specifier = "~=0.165.1" },
     { name = "loguru", specifier = "~=0.8.0" },
-    { name = "mongoengine", specifier = "~=0.29.3" },
-    { name = "opentelemetry-api", specifier = "~=1.45.3" },
-    { name = "opentelemetry-exporter-otlp-proto-http", specifier = "~=1.45.3" },
-    { name = "opentelemetry-sdk", specifier = "~=1.45.3" },
-    { name = "psycopg", extras = ["binary"], specifier = "~=3.3.9" },
-    { name = "pymysql", specifier = "~=1.2.4" },
+    { name = "mongoengine", marker = "extra == 'mongo'", specifier = "~=0.29.3" },
+    { name = "opentelemetry-api", marker = "extra == 'tracing'", specifier = "~=1.45.3" },
+    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'tracing'", specifier = "~=1.45.3" },
+    { name = "opentelemetry-sdk", marker = "extra == 'tracing'", specifier = "~=1.45.3" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'sql'", specifier = "~=3.3.9" },
+    { name = "pymysql", marker = "extra == 'sql'", specifier = "~=1.2.4" },
+    { name = "pypepper", extras = ["http", "sql", "mongo", "tracing"], marker = "extra == 'all'" },
     { name = "python-box", specifier = "~=8.0.1" },
     { name = "pyyaml", specifier = "~=6.0.4" },
-    { name = "sqlalchemy", specifier = "~=2.1.9" },
-    { name = "uvicorn", specifier = "~=0.55.0" },
+    { name = "sqlalchemy", marker = "extra == 'sql'", specifier = "~=2.1.9" },
+    { name = "uvicorn", marker = "extra == 'http'", specifier = "~=0.55.0" },
 ]
+provides-extras = ["http", "sql", "mongo", "tracing", "all"]
 
 [package.metadata.requires-dev]
 dev = [

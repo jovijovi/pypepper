@@ -8,13 +8,26 @@
 
 ## Install
 
+Install the minimal core package or opt into domain extras:
+
+```shell
+pip install pypepper                 # core: common, event, fsm, in-memory scheduler
+pip install "pypepper[http]"         # + FastAPI HTTP server & SSE
+pip install "pypepper[sql]"          # + SQLAlchemy, PostgreSQL (psycopg), MySQL (pymysql)
+pip install "pypepper[mongo]"        # + MongoDB (mongoengine / pymongo)
+pip install "pypepper[tracing]"      # + OpenTelemetry SDK & OTLP HTTP exporter
+pip install "pypepper[all]"          # all optional extras
+```
+
+For local repository development:
+
 ```shell
 make build-prepare
 ```
 
 This cleans build output and installs development dependencies from `requirements-dev.txt`.
 
-For runtime-only dependencies:
+For the full pinned runtime stack (equivalent to `pypepper[all]`):
 
 ```shell
 uv pip install -r requirements.txt

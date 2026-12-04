@@ -36,6 +36,12 @@ jobs:
           python -m pip install 'pip-audit==2.10.1' 'uv==0.12.16'
           python ./scripts/pip_audit.py
 
+      - name: Verify core-only install without optional extras
+        run: |
+          uv venv --clear /tmp/pypepper-core-venv
+          uv pip install --python /tmp/pypepper-core-venv/bin/python .
+          /tmp/pypepper-core-venv/bin/python ./scripts/check_core_imports.py
+
   test:
     needs: lint
     runs-on: ubuntu-latest
