@@ -8,16 +8,22 @@ from typing import Any
 from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter, SimpleSpanProcessor
 from opentelemetry.util._once import Once
 
 _provider: TracerProvider | None = None
 _atexit_registered = False
+_record_query = False
 
 
 def get_tracer(name: str = "pypepper") -> trace.Tracer:
     """Return a tracer from the global provider (no-op when tracing is disabled)."""
     return trace.get_tracer(name)
+
+
+def should_record_query() -> bool:
+    """Return whether TracingMiddleware should record ``url.query`` (default False)."""
+    return _record_query
 
 
 def _allow_tracer_provider_override() -> None:
@@ -28,11 +34,12 @@ def _allow_tracer_provider_override() -> None:
 
 def shutdown() -> None:
     """Flush and shut down the configured TracerProvider, if any."""
-    global _provider
+    global _provider, _record_query
     if _provider is not None:
         _provider.force_flush()
         _provider.shutdown()
         _provider = None
+    _record_query = False
     _allow_tracer_provider_override()
     trace.set_tracer_provider(trace.NoOpTracerProvider())
 
@@ -47,11 +54,13 @@ def setup_from_config(yml_config: Any | None = None) -> None:
           enabled: false
           serviceName: pypepper
           console: false
+          recordQuery: false
           otlp:
             enabled: false
             endpoint: http://127.0.0.1:4318
+            batch: true
     """
-    global _provider, _atexit_registered
+    global _provider, _atexit_registered, _record_query
 
     shutdown()
 
@@ -76,9 +85,13 @@ def setup_from_config(yml_config: Any | None = None) -> None:
     otlp_cfg = getattr(tracing_cfg, "otlp", None)
     otlp_enabled = bool(getattr(otlp_cfg, "enabled", False)) if otlp_cfg is not None else False
     otlp_endpoint = (getattr(otlp_cfg, "endpoint", None) if otlp_cfg is not None else None) or "http://127.0.0.1:4318"
+    batch_raw = getattr(otlp_cfg, "batch", None) if otlp_cfg is not None else None
+    otlp_batch = True if batch_raw is None else bool(batch_raw)
 
     if not console and not otlp_enabled:
         return
+
+    _record_query = bool(getattr(tracing_cfg, "recordQuery", False))
 
     resource = Resource.create({"service.name": service_name})
     provider = TracerProvider(resource=resource)
@@ -93,9 +106,11 @@ def setup_from_config(yml_config: Any | None = None) -> None:
         endpoint = str(otlp_endpoint).rstrip("/")
         if not endpoint.endswith("/v1/traces"):
             endpoint = f"{endpoint}/v1/traces"
-        # Simple processor so local Jaeger UI sees spans without waiting for a batch flush.
         exporter = OTLPSpanExporter(endpoint=endpoint)
-        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        if otlp_batch:
+            provider.add_span_processor(BatchSpanProcessor(exporter))
+        else:
+            provider.add_span_processor(SimpleSpanProcessor(exporter))
 
     _allow_tracer_provider_override()
     trace.set_tracer_provider(provider)

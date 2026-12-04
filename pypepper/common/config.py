@@ -57,12 +57,14 @@ class ConfSSE:
 class ConfTracingOTLP:
     enabled: bool
     endpoint: str
+    batch: bool = True
 
 
 class ConfTracing:
     enabled: bool
     serviceName: str
     console: bool
+    recordQuery: bool = False
     otlp: ConfTracingOTLP
 
 

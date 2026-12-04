@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Breaking
+- **Graceful signal shutdown**: `pypepper.common.system.shutdown()` and `handler()` no longer call `os.abort()` (exit code 134); first signal sets the shutdown flag and raises `SystemExit(0)` so `finally` blocks and `atexit` hooks flush tracing and close logs cleanly outside the signal frame (second signal forces `os._exit(128 + sig)`).
+- **HTTP tracing privacy & OTLP batching**: `TracingMiddleware` no longer records `url.query` by default (opt in via `tracing.recordQuery: true` or `TracingMiddleware(..., record_query=True)`), and OTLP HTTP export now uses `BatchSpanProcessor` by default (set `tracing.otlp.batch: false` for `SimpleSpanProcessor`).
+
+### Added
+- `pypepper.common.system`: `on_shutdown()`, `run_shutdown_hooks()`, `is_shutting_down()`, `get_shutdown_event()`, and `reset_shutdown_state()`.
+- `TracingMiddleware`: extracts incoming W3C `traceparent`/`tracestate` headers via `opentelemetry.propagate.extract`.
+
 ### Changed
 - Transitive `dnspython` 2.8.0 → 2.9.2 (uv floor `dnspython>=2.9.2`; 2.9.0 does not close CVE-2026-128089). Closes CVE-2026-114605 and CVE-2026-128089. `pymongo` stays 4.18.3.
 

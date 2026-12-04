@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from pypepper.common import system
 from pypepper.common.cache import Cache
 from pypepper.common.config import config
 from pypepper.common.tracing import shutdown as tracing_shutdown
@@ -40,39 +41,31 @@ def _reset_job_store_for_tests() -> None:
     config.mark_scheduler_job_store_applied()
 
 
+def _reset_all_registries() -> None:
+    """Reset process-wide registries and singleton state."""
+    with connection_manager._lock:
+        connection_manager._connections.clear()
+
+    with channel_manager._lock:
+        channel_manager._job_channel.clear()
+
+    with job_dispatcher._lock:
+        job_dispatcher._processors.clear()
+
+    loader._module_loader_mapper.clear()
+
+    _reset_job_store_for_tests()
+
+    with sse_security._rate_limit_lock:
+        sse_security._rate_limit_cache = Cache(maxsize=1000, ttl=60)
+
+    tracing_shutdown()
+    system.reset_shutdown_state()
+
+
 @pytest.fixture(autouse=True)
 def _reset_global_registries():
     """Reset process-wide registries between tests to avoid cross-test pollution."""
-    with connection_manager._lock:
-        connection_manager._connections.clear()
-
-    with channel_manager._lock:
-        channel_manager._job_channel.clear()
-
-    with job_dispatcher._lock:
-        job_dispatcher._processors.clear()
-
-    loader._module_loader_mapper.clear()
-
-    _reset_job_store_for_tests()
-
-    with sse_security._rate_limit_lock:
-        sse_security._rate_limit_cache = Cache(maxsize=1000, ttl=60)
-
-    tracing_shutdown()
-
+    _reset_all_registries()
     yield
-
-    tracing_shutdown()
-
-    _reset_job_store_for_tests()
-
-    with connection_manager._lock:
-        connection_manager._connections.clear()
-    with channel_manager._lock:
-        channel_manager._job_channel.clear()
-    with job_dispatcher._lock:
-        job_dispatcher._processors.clear()
-    loader._module_loader_mapper.clear()
-    with sse_security._rate_limit_lock:
-        sse_security._rate_limit_cache = Cache(maxsize=1000, ttl=60)
+    _reset_all_registries()
