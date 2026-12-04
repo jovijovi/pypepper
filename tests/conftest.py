@@ -11,8 +11,10 @@ from pypepper.loader import loader
 from pypepper.network.http.sse.connection import connection_manager
 from pypepper.network.http.sse.security import sse_security
 from pypepper.scheduler.channel import manager as channel_manager
+from pypepper.scheduler.executor import executor_registry
 from pypepper.scheduler.job import dispatcher as job_dispatcher
 from pypepper.scheduler.store import reset_job_store
+from pypepper.scheduler.workflow import clear_inflight_for_tests
 from tests.support.devenv import DB_INFO, apply_db_constraint, tcp_port_open
 
 
@@ -53,6 +55,8 @@ def _reset_all_registries() -> None:
         job_dispatcher._processors.clear()
 
     loader._module_loader_mapper.clear()
+    executor_registry.clear()
+    clear_inflight_for_tests()
 
     _reset_job_store_for_tests()
 

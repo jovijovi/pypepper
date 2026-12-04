@@ -451,3 +451,125 @@ async def test_channel_stop_does_not_cancel_queued_job():
     assert saved is not None
     assert saved.status == Status.COMPLETED.value
     assert await worker.run_once() is None
+
+
+def test_cancel_invalid_state_does_not_pollute_cancel_event():
+    job = Job(category="test", channel_id="cancel-invalid-token")
+    assert job._cancel_event.is_set() is False
+
+    with pytest.raises(InternalException):
+        job.cancel()
+
+    assert job._cancel_event.is_set() is False
+
+
+@pytest.mark.asyncio
+async def test_worker_slow_job_store_does_not_block_event_loop():
+    import time as time_mod
+
+    class _SlowStore(InMemoryJobStore):
+        def put(self, record: JobRecord) -> bool:
+            time_mod.sleep(0.08)
+            return super().put(record)
+
+    set_job_store(_SlowStore())
+    job = _job_with_workflow(lambda t, c: "ok", channel_id="slow-store-ch")
+    job.save()
+
+    chan = Channel()
+    await chan.send(job)
+
+    ticks = 0
+    stop_ticking = asyncio.Event()
+
+    async def _heartbeat() -> None:
+        nonlocal ticks
+        while not stop_ticking.is_set():
+            ticks += 1
+            await asyncio.sleep(0.015)
+
+    hb = asyncio.create_task(_heartbeat())
+    try:
+        await Worker(chan).run_once()
+    finally:
+        stop_ticking.set()
+        await hb
+
+    # Two slow puts (~160ms total) must allow the event loop heartbeat to tick multiple times.
+    assert ticks >= 4
+    assert job.status == Status.COMPLETED.value
+
+
+def test_job_concurrent_cancel_and_complete_keeps_fsm_and_status_consistent():
+    from concurrent.futures import ThreadPoolExecutor
+
+    for _ in range(30):
+        job = Job(category="race", channel_id="race-ch")
+        job.apply_event(events.INIT)
+        job.apply_event(events.SCHEDULE)
+        job.apply_event(events.RUN)
+        job.save()
+
+        def _do_cancel(j: Job = job) -> None:
+            try:
+                j.cancel()
+            except InternalException:
+                pass
+
+        def _do_complete(j: Job = job) -> None:
+            try:
+                j.apply_event(events.COMPLETE)
+                j.save()
+            except InternalException:
+                pass
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_do_cancel)
+            f2 = pool.submit(_do_complete)
+            f1.result()
+            f2.result()
+
+        assert job._fsm.current() is not None
+        assert job.status == job._fsm.current().value
+        assert job.status in (Status.CANCELLED.value, Status.COMPLETED.value)
+
+
+def test_job_save_skips_post_update_get_once_persisted_and_from_record_sets_persisted():
+    class _CountingStore(InMemoryJobStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.get_calls = 0
+
+        def get(self, job_id: str) -> JobRecord | None:
+            self.get_calls += 1
+            return super().get(job_id)
+
+    store = _CountingStore()
+    set_job_store(store)
+
+    job = Job(category="test", channel_id="persisted-fast-path")
+    job.apply_event(events.INIT)
+    job.apply_event(events.SCHEDULE)
+    assert job.save() is True
+    assert store.get_calls == 1
+    assert job._persisted is True
+
+    # Subsequent update uses OCC increment without an extra store.get() round-trip.
+    job.apply_event(events.RUN)
+    assert job.save() is True
+    assert store.get_calls == 1
+    assert job.version == 2
+
+    # Rehydrated jobs start with _persisted=True and also avoid redundant post-put store.get().
+    durable = store.get(job.id)
+    assert durable is not None
+    get_before = store.get_calls
+    rehydrated = Job.from_record(durable)
+    assert rehydrated._persisted is True
+    rehydrated.apply_event(events.INIT)
+    rehydrated.apply_event(events.SCHEDULE)
+    rehydrated.apply_event(events.RUN)
+    rehydrated.apply_event(events.COMPLETE)
+    assert rehydrated.save() is True
+    assert store.get_calls == get_before
+    assert rehydrated.version == 3

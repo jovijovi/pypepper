@@ -629,3 +629,88 @@ def test_execute_once_pops_completed_inflight_future():
         assert wf._inflight.get(task.id) is not done
     finally:
         wf._inflight.pop(task.id, None)
+
+
+def test_inflight_cleaned_automatically_after_late_finish():
+    from threading import Event as ThreadEvent
+
+    from pypepper.scheduler import workflow as wf
+
+    started = ThreadEvent()
+    release = ThreadEvent()
+    finished = ThreadEvent()
+
+    def _slow(task, context):
+        started.set()
+        release.wait(timeout=5)
+        finished.set()
+        return "late"
+
+    task = _task("late-clean", CallableExecutor(_slow), round_timeout=1, round_timeout_join=1)
+    workflow = Workflow()
+    workflow.add_task(task)
+    try:
+        with pytest.raises(TimeoutError, match="execute still running"):
+            workflow.run()
+        assert started.is_set()
+        assert task.id in wf._inflight
+    finally:
+        release.set()
+
+    assert finished.wait(timeout=5)
+    # Give done_callback a moment to pop the entry.
+    import time as time_mod
+
+    deadline = time_mod.monotonic() + 2.0
+    while task.id in wf._inflight and time_mod.monotonic() < deadline:
+        time_mod.sleep(0.01)
+    assert task.id not in wf._inflight
+
+
+def test_workflow_retry_delay_exits_early_on_cancel():
+    import threading
+    import time as time_mod
+
+    from pypepper.scheduler.base import CANCEL_EVENT_KEY
+
+    attempts = {"n": 0}
+
+    def _fail(task, context):
+        attempts["n"] += 1
+        raise RuntimeError("transient")
+
+    cancel_evt = threading.Event()
+    task = _task("cancel-retry", CallableExecutor(_fail), retry_count=5, retry_delay=30)
+    task.context.with_value(CANCEL_EVENT_KEY, cancel_evt)
+
+    workflow = Workflow()
+    workflow.add_task(task)
+
+    timer = threading.Timer(0.05, cancel_evt.set)
+    timer.start()
+    start = time_mod.monotonic()
+    try:
+        result = workflow.run()
+    finally:
+        timer.cancel()
+    elapsed = time_mod.monotonic() - start
+    assert elapsed < 1.0
+    assert attempts["n"] == 1
+    assert result == [None]
+
+
+def test_workflow_skips_task_when_already_cancelled():
+    import threading
+
+    from pypepper.scheduler.base import CANCEL_EVENT_KEY
+
+    ran = []
+    cancel_evt = threading.Event()
+    cancel_evt.set()
+    task = _task("pre-cancelled", CallableExecutor(lambda t, c: ran.append(1)))
+    task.context.with_value(CANCEL_EVENT_KEY, cancel_evt)
+
+    wf_inst = Workflow()
+    wf_inst.add_task(task)
+    assert wf_inst.run() == [None]
+    assert ran == []

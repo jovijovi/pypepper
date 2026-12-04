@@ -6,14 +6,14 @@ import time
 from abc import ABCMeta
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from threading import Lock
+from threading import Event, Lock
 from typing import cast
 
 from pypepper.common.log import log
-from pypepper.scheduler.base import IBase
+from pypepper.scheduler.base import CANCEL_EVENT_KEY, IBase
 from pypepper.scheduler.task import Task
 
-__all__ = ["IWorkflow", "Workflow"]
+__all__ = ["IWorkflow", "Workflow", "clear_inflight_for_tests"]
 
 # Cap concurrent round_timeout executes in-process. The work queue remains
 # unbounded: further work queues (``submit`` itself does not block); short
@@ -37,6 +37,20 @@ def _soft_timeout_pool() -> ThreadPoolExecutor:
         if _soft_timeout_pool_ref is None:
             _soft_timeout_pool_ref = ThreadPoolExecutor(max_workers=_SOFT_TIMEOUT_MAX_WORKERS)
         return _soft_timeout_pool_ref
+
+
+def clear_inflight_for_tests() -> None:
+    """Clear tracked in-flight soft-timeout futures (tests)."""
+    with _inflight_lock:
+        _inflight.clear()
+
+
+def _task_cancel_event(task: Task) -> Event | None:
+    ctx = getattr(task, "context", None)
+    if ctx is None:
+        return None
+    raw = ctx.context.get(CANCEL_EVENT_KEY)
+    return raw if isinstance(raw, Event) else None
 
 
 class IWorkflow(IBase, metaclass=ABCMeta):
@@ -116,16 +130,22 @@ class Workflow(IWorkflow):
                 _inflight.pop(task.id, None)
 
         future: Future[object | None] = _soft_timeout_pool().submit(executor.execute, task, task.context)
+
+        def _clear_inflight(fut: Future[object | None], task_id: str = task.id) -> None:
+            with _inflight_lock:
+                if _inflight.get(task_id) is fut:
+                    _inflight.pop(task_id, None)
+
         with _inflight_lock:
             _inflight[task.id] = future
+        future.add_done_callback(_clear_inflight)
         try:
             return cast(object | None, future.result(timeout=timeout))
         except FuturesTimeoutError as e:
             if future.done():
                 return cast(object | None, future.result())
             if future.cancel():
-                with _inflight_lock:
-                    _inflight.pop(task.id, None)
+                _clear_inflight(future)
                 raise TimeoutError(
                     f"Task execute timed out before start "
                     f"(round_timeout={timeout}s, still queued): id={task.id}, name={task.name}"
@@ -163,16 +183,19 @@ class Workflow(IWorkflow):
             ) from e
         finally:
             if future.done():
-                with _inflight_lock:
-                    _inflight.pop(task.id, None)
+                _clear_inflight(future)
 
     def _run_task(self, task: Task) -> object | None:
         rounds = max(1, int(task.round_times or 1))
         attempts = self._attempts_per_round(task)
         last_error: Exception | None = None
+        cancel_event = _task_cancel_event(task)
 
         for round_idx in range(rounds):
             for attempt in range(attempts):
+                if cancel_event is not None and cancel_event.is_set():
+                    log.info(f"Task cancelled before attempt: id={task.id}, name={task.name}")
+                    return None
                 try:
                     return self._execute_once(task)
                 except Exception as e:
@@ -182,7 +205,12 @@ class Workflow(IWorkflow):
                         f"round={round_idx + 1}/{rounds}, attempt={attempt + 1}/{attempts}, error={e}"
                     )
                     if attempt + 1 < attempts and task.retry_delay:
-                        time.sleep(task.retry_delay)
+                        if cancel_event is not None:
+                            if cancel_event.wait(task.retry_delay):
+                                log.info(f"Task retry delay interrupted by cancel: id={task.id}, name={task.name}")
+                                return None
+                        else:
+                            time.sleep(task.retry_delay)
 
         if task.optional:
             log.warn(f"Optional task failed, continuing: id={task.id}, error={last_error}")
