@@ -6,6 +6,7 @@ from abc import ABCMeta
 
 from sqlalchemy import Connection, create_engine
 
+from pypepper.helper.db._sql import ping_connection
 from pypepper.helper.db.interfaces import IConfig
 from pypepper.helper.db.uri import build_mysql_uri
 
@@ -62,6 +63,5 @@ def connect(cfg: Config) -> Connection:
 
 
 def ping(engine: Connection) -> bool:
-    if not engine:
-        raise ValueError("invalid engine")
-    return not engine.closed
+    """Verify MySQL connectivity via ``SELECT 1``; returns ``False`` if closed or broken."""
+    return ping_connection(engine)

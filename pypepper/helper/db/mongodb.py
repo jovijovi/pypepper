@@ -48,7 +48,7 @@ def connect(cfg: Config) -> None:
     if cfg.uri:
         connect_db(
             host=cfg.uri,
-            uuidRepresentation="standard",
+            uuidRepresentation=cfg.uuid_representation,
         )
         return
 
@@ -62,7 +62,7 @@ def connect(cfg: Config) -> None:
         port=cfg.port,
         db=cfg.db,
         authentication_source=cfg.auth_source,
-        uuidRepresentation="standard",
+        uuidRepresentation=cfg.uuid_representation,
     )
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from threading import Lock
 
-from pypepper.scheduler.store.interfaces import IJobStore, JobRecord
+from pypepper.scheduler.store.interfaces import IJobStore, JobRecord, validate_list_pagination
 from pypepper.scheduler.store.lifecycle import put_may_write
 
 
@@ -39,12 +39,24 @@ class InMemoryJobStore(IJobStore):
         with self._lock:
             self._store.pop(job_id, None)
 
-    def list(self, channel_id: str | None = None) -> list[JobRecord]:
+    def list(
+        self,
+        channel_id: str | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[JobRecord]:
+        validate_list_pagination(limit, offset)
+        if limit == 0:
+            return []
         with self._lock:
             records = list(self._store.values())
-        if channel_id is None:
-            return records
-        return [r for r in records if r.channel_id == channel_id]
+        if channel_id is not None:
+            records = [r for r in records if r.channel_id == channel_id]
+        records.sort(key=lambda r: (r.created, r.id))
+        if limit is None:
+            return records[offset:]
+        return records[offset : offset + limit]
 
     def clear(self) -> None:
         with self._lock:

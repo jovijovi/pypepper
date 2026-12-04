@@ -162,9 +162,12 @@ saved = Job.get_saved(job.id)
 assert saved is not None
 assert saved.status == "Scheduled"
 
-# Or query the store directly
+# Or query the store directly (optional pagination supported across all backends)
 assert get_job_store().get(job.id) is not None
+recent = get_job_store().list(channel_id="demo-channel", limit=20, offset=0)
 ```
+
+`SqlJobStore` enables `pool_pre_ping=True`, maintains an index on `channel_id` (`idx_scheduler_jobs_channel_id`), and supports explicit cleanup via `store.dispose()` / `store.close()` or a `with` context manager.
 
 YAML (optional). `config.load_config()` does **not** apply this automatically — call
 `setup_from_config` after load (a durable `backend` without setup/configure/set makes

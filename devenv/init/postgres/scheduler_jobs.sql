@@ -6,7 +6,8 @@ CREATE TABLE IF NOT EXISTS scheduler_jobs (
   created VARCHAR(64) NOT NULL,
   updated VARCHAR(64) NOT NULL,
   workflow_count INT NOT NULL DEFAULT 0,
-  version INT NOT NULL DEFAULT 1
+  version INT NOT NULL DEFAULT 1,
+  payload TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_scheduler_jobs_channel_id ON scheduler_jobs (channel_id);

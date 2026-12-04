@@ -138,3 +138,56 @@ def test_helper_valueerror_survives_optimize(driver: str):
         check=False,
     )
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+@pytest.mark.parametrize("mod", [postgres, mysql])
+def test_ping_executes_select_one_and_handles_closed_or_error(mod):
+    from sqlalchemy.exc import OperationalError
+
+    class _FakeConn:
+        def __init__(self, *, closed: bool = False, in_tx: bool = False, fail: bool = False) -> None:
+            self.closed = closed
+            self._in_tx = in_tx
+            self._fail = fail
+            self.executed: list[str] = []
+            self.rollbacks = 0
+
+        def in_transaction(self) -> bool:
+            return self._in_tx
+
+        def execute(self, stmt):
+            self.executed.append(str(stmt))
+            # SQLAlchemy 2.x autobegins a transaction before cursor execution.
+            self._in_tx = True
+            if self._fail:
+                raise OperationalError("SELECT 1", {}, Exception("connection lost"))
+
+        def rollback(self) -> None:
+            self.rollbacks += 1
+            self._in_tx = False
+
+    # Closed connection returns False without executing anything.
+    closed_conn = _FakeConn(closed=True)
+    assert mod.ping(closed_conn) is False
+    assert closed_conn.executed == []
+
+    # Healthy idle connection runs SELECT 1 and rolls back the autobegin transaction.
+    ok_conn = _FakeConn(closed=False, in_tx=False)
+    assert mod.ping(ok_conn) is True
+    assert ok_conn.executed == ["SELECT 1"]
+    assert ok_conn.rollbacks == 1
+    assert ok_conn.in_transaction() is False
+
+    # Healthy connection already inside a caller transaction does not roll back.
+    in_tx_conn = _FakeConn(closed=False, in_tx=True)
+    assert mod.ping(in_tx_conn) is True
+    assert in_tx_conn.executed == ["SELECT 1"]
+    assert in_tx_conn.rollbacks == 0
+    assert in_tx_conn.in_transaction() is True
+
+    # Broken network connection returns False AND rolls back its autobegin transaction.
+    broken_conn = _FakeConn(closed=False, fail=True)
+    assert mod.ping(broken_conn) is False
+    assert broken_conn.executed == ["SELECT 1"]
+    assert broken_conn.rollbacks == 1
+    assert broken_conn.in_transaction() is False
