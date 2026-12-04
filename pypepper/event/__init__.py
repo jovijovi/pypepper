@@ -1,6 +1,6 @@
 """Signed domain events."""
 
-from .event import Data, Event, Header, Payload, new
+from pypepper.event.event import Data, Event, Header, Payload, new, unmarshal
 
 __all__ = [
     "Data",
@@ -8,4 +8,5 @@ __all__ = [
     "Header",
     "Payload",
     "new",
+    "unmarshal",
 ]

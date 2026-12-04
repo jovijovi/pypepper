@@ -16,7 +16,9 @@ evt = event_mod.new(name="order.created", src="checkout")
 evt.add_payload(payload_id="p1", category="json", raw=b'{"id":1}', hash_alg="sha256")
 evt.sign(private_pem, "sha256")
 assert evt.verify(public_pem, "sha256")
-print(evt.marshal())
+raw_json = evt.marshal()
+restored = event_mod.unmarshal(raw_json)
+assert restored.verify(public_pem, "sha256")
 ```
 
 !!! note

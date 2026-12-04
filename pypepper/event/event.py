@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 from datetime import datetime
 from typing import Any
@@ -12,8 +13,54 @@ from pypepper.common.security.crypto.elliptic.ecdsa import ecdsa
 from pypepper.common.utils import time, uuid
 from pypepper.event.interfaces import IData, IEvent, IHeader, IPayload
 
+_ENVELOPE_KEYS = frozenset({"data", "signature"})
+_DATA_KEYS = frozenset({"flow", "name", "src", "header", "payload"})
+_HEADER_KEYS = frozenset(IHeader.__slots__)
+_PAYLOAD_KEYS = frozenset(IPayload.__slots__)
+
+
+def _validate_keys(mapping: dict[str, Any], expected: frozenset[str], section: str) -> None:
+    keys = set(mapping.keys())
+    missing = sorted(expected - keys)
+    if missing:
+        raise ValueError(f"event {section} missing required fields: {', '.join(missing)}")
+    extra = sorted(keys - expected)
+    if extra:
+        raise ValueError(f"event {section} contains unexpected fields: {', '.join(extra)}")
+
+
+def _require_str(mapping: dict[str, Any], field: str) -> str:
+    value = mapping.get(field)
+    if not isinstance(value, str):
+        raise ValueError(f"event field {field!r} must be a string")
+    return value
+
+
+def _optional_str(mapping: dict[str, Any], field: str) -> str | None:
+    value = mapping.get(field)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"event field {field!r} must be a string or null")
+    return value
+
+
+def _decode_optional_b64(value: Any, field: str, *, allow_empty: bool = True) -> bytes | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"event field {field!r} must be a base64 string or null")
+    if not allow_empty and value == "":
+        raise ValueError(f"event field {field!r} must not be empty")
+    try:
+        return base64.b64decode(value.encode("ascii"), validate=True)
+    except (binascii.Error, UnicodeEncodeError, ValueError) as exc:
+        raise ValueError(f"invalid base64 encoding for event field {field!r}") from exc
+
 
 class Header(IHeader):
+    __slots__ = ()
+
     default_version = "1"
 
     def __init__(self) -> None:
@@ -24,25 +71,71 @@ class Header(IHeader):
         self.timestamp = time.get_utc_datetime()
         self.version = self.default_version
 
+    @classmethod
+    def _from_dict(cls, raw_header: dict[str, Any]) -> Header:
+        _validate_keys(raw_header, _HEADER_KEYS, "header")
+        header = cls.__new__(cls)
+        header.id = _require_str(raw_header, "id")
+        header.namespace = _require_str(raw_header, "namespace")
+        header.timestamp = _require_str(raw_header, "timestamp")
+        header.version = _require_str(raw_header, "version")
+        header.request_id = _optional_str(raw_header, "request_id")
+        header.sender = _require_str(raw_header, "sender")
+        return header
+
 
 class Payload(IPayload):
+    __slots__ = ()
+
     def __init__(self, dict_: dict[str, Any] | None = None) -> None:
         self.id = ""
         self.category = ""
         self.digest = None
         self.raw = None
         if dict_:
-            for key in dict_:
-                setattr(self, key, dict_[key])
+            for key, value in dict_.items():
+                if key not in IPayload.__slots__:
+                    raise ValueError(f"unknown payload field: {key!r}")
+                setattr(self, key, value)
+
+    @classmethod
+    def _from_dict(cls, raw_payload: dict[str, Any]) -> Payload:
+        _validate_keys(raw_payload, _PAYLOAD_KEYS, "payload")
+        payload = cls.__new__(cls)
+        payload.id = _require_str(raw_payload, "id")
+        payload.category = _require_str(raw_payload, "category")
+        payload.digest = _decode_optional_b64(raw_payload["digest"], "payload.digest")
+        payload.raw = _decode_optional_b64(raw_payload["raw"], "payload.raw")
+        return payload
 
 
 class Data(IData):
+    __slots__ = ()
+
     def __init__(self) -> None:
         self.flow = ""
         self.name = ""
         self.src = ""
         self.header = Header()
         self.payload = Payload()
+
+    @classmethod
+    def _from_dict(cls, raw_data: dict[str, Any]) -> Data:
+        _validate_keys(raw_data, _DATA_KEYS, "data")
+        raw_header = raw_data["header"]
+        if not isinstance(raw_header, dict):
+            raise ValueError("event data missing 'header' object")
+        raw_payload = raw_data["payload"]
+        if not isinstance(raw_payload, dict):
+            raise ValueError("event data missing 'payload' object")
+
+        data = cls.__new__(cls)
+        data.flow = _require_str(raw_data, "flow")
+        data.name = _require_str(raw_data, "name")
+        data.src = _require_str(raw_data, "src")
+        data.header = Header._from_dict(raw_header)
+        data.payload = Payload._from_dict(raw_payload)
+        return data
 
 
 def _data_to_dict(data: IData) -> dict[str, Any]:
@@ -76,6 +169,8 @@ def _data_to_dict(data: IData) -> dict[str, Any]:
 
 
 class Event(IEvent):
+    __slots__ = ()
+
     def __init__(self, data: IData | None = None, sig: bytes | None = None) -> None:
         if not data:
             self.data = Data()
@@ -148,6 +243,28 @@ class Event(IEvent):
         }
         return json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
+    @classmethod
+    def unmarshal(cls, raw: str | bytes) -> Event:
+        """Reconstruct an Event (including binary payload and signature) from marshaled JSON."""
+        if not isinstance(raw, (str, bytes)):
+            raise ValueError("event payload must be a JSON string or UTF-8 bytes")
+        try:
+            envelope = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+            raise ValueError("invalid event JSON") from exc
+
+        if not isinstance(envelope, dict):
+            raise ValueError("event envelope must be a JSON object")
+        _validate_keys(envelope, _ENVELOPE_KEYS, "envelope")
+
+        raw_data = envelope["data"]
+        if not isinstance(raw_data, dict):
+            raise ValueError("event envelope missing 'data' object")
+
+        data = Data._from_dict(raw_data)
+        sig = _decode_optional_b64(envelope["signature"], "signature", allow_empty=False)
+        return cls(data=data, sig=sig)
+
 
 def new(name: str | None = None, src: str | None = None) -> Event:
     evt = Event()
@@ -156,3 +273,8 @@ def new(name: str | None = None, src: str | None = None) -> Event:
     if src is not None:
         evt.set_src(src)
     return evt
+
+
+def unmarshal(raw: str | bytes) -> Event:
+    """Unmarshal a JSON string or UTF-8 bytes into an Event."""
+    return Event.unmarshal(raw)

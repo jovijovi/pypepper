@@ -144,5 +144,44 @@ def test_fsm():
     machine.close()
 
 
+def test_fsm_empty_dict_context_is_passed_and_tuple_keys_used():
+    seen: list[tuple[str, dict]] = []
+    evt = event.new(name='EmptyCtx', src='A')
+    evt.set_flow('flow1')
+
+    def on_transition(ctx):
+        seen.append(('transition', ctx))
+        return len(ctx)
+
+    def on_call(ctx):
+        seen.append(('call', ctx))
+        return len(ctx)
+
+    machine = fsm.new(
+        fsm.Options(
+            fsm_id='empty-ctx-fsm',
+            initial=fsm.State('A'),
+            transitions=[
+                fsm.Transition(
+                    event=evt,
+                    from_state=[fsm.State('A')],
+                    to_state=fsm.State('B'),
+                    handler=on_transition,
+                    context={},
+                )
+            ],
+        )
+    )
+    assert ('flow1', 'EmptyCtx', 'A') in machine._transitions
+    assert ('flow1', 'EmptyCtx') in machine._events
+
+    resp = machine.on(evt, handler=on_call, context={})
+    assert resp.error is None
+    assert resp.state.value == 'B'
+    assert resp.event_handler_result == 0
+    assert resp.transition_result == 0
+    assert seen == [('transition', {}), ('call', {})]
+
+
 if __name__ == '__main__':
     pytest.main()
