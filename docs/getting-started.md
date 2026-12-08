@@ -25,9 +25,9 @@ For local repository development:
 make build-prepare
 ```
 
-This cleans build output and installs development dependencies from `requirements-dev.txt`.
+This cleans build output and runs `uv sync --locked --all-extras --dev` into `.venv`. Because the `dev` dependency group includes `pypepper[all]`, plain `uv sync` and `uv run` also retain all optional extras for linting, type checking, and tests.
 
-For the full pinned runtime stack (equivalent to `pypepper[all]`):
+For the full pinned runtime stack via `requirements.txt` (equivalent to `pypepper[all]`):
 
 ```shell
 uv pip install -r requirements.txt

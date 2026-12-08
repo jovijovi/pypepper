@@ -83,6 +83,9 @@ constraint-dependencies = [
 
 [dependency-groups]
 dev = [
+    # Keep default `uv sync` / `uv run` aligned with all optional extras for mypy/pytest.
+    # For standalone `pip` / `uv pip` installs, pass `-e . --group dev` so this resolves locally.
+    "pypepper[all]",
     "build==1.6.1",
     "coverage==7.18.0",
     # Starlette 1.6 TestClient requires httpx2; the httpx fallback warns.

@@ -7,12 +7,12 @@
 - Examples are in `example/`, and utility/build scripts are in `scripts/`.
 
 ## Build, Test, and Development Commands
-- `make build-prepare`: clean output and install dev dependencies.
+- `make build-prepare`: clean output and sync locked runtime, optional extras, and dev dependencies into `.venv` (`uv sync --locked --all-extras --dev`).
 - `make lint`: run `ruff check`, `ruff format --check`, and `mypy` on `pypepper/`, `scripts/`, and `example/`.
 - `make check`: run `make lint` plus `scripts/check_mutable_class_attrs.py`.
 - `make test`: run `make check` then `pytest --cov=pypepper tests/` with cache cleared (default local validation).
 - `make docs` / `make docs-serve`: build or preview the MkDocs Material site (`mkdocs build --strict`). Published at https://jovijovi.github.io/pypepper/ (GitHub Pages from `main`).
-- `make build`: install runtime deps, run `scripts/build.py`, and emit `dist/git.json` version metadata.
+- `make build`: run `build-prepare`, `scripts/build.py`, and emit `dist/git.json` version metadata.
 - `make docker`: build and tag a local Docker image (`pypepper:latest` plus versioned tag).
 - `make clean`: remove `dist/`, `.pytest_cache`, and `.coverage`.
 - CI runs a dedicated lint/docs job first; the test matrix uses `docker compose -f devenv/ci.yaml up -d` for service-backed cases.
