@@ -9,7 +9,7 @@ remain usable but are not a long-term stability guarantee.
 
 | Section | Package focus |
 |---------|---------------|
-| [Common](common.md) | Config, log, context, cache, crypto, tracing |
+| [Common](common.md) | Config, log, context, cache, tracing, system, crypto |
 | [Event and FSM](event-fsm.md) | Signed events and finite state machines |
 | [Scheduler](scheduler.md) | Job pipeline: task, workflow, channel, worker |
 | [Network and SSE](network.md) | FastAPI HTTP server and SSE |

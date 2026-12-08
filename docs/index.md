@@ -3,7 +3,7 @@
 PyPepper is a microservice toolkit for Python (`>=3.11, <3.15`).
 It provides reusable building blocks rather than a full application framework.
 
-Package version **0.7.3**. It requires Python 3.11 or newer. The container image and `.python-version` pin CPython 3.13.16. Breaking changes vs 0.6.6 stay in [0.7.0](https://github.com/jovijovi/pypepper/blob/main/CHANGELOG.md#070) and [Getting Started](getting-started.md#upgrading-from-06x).
+Package version **0.8.0**. It requires Python 3.11 or newer (`>=3.11, <3.15`). The container image, `Makefile` `PYTHON_VER`, and `.python-version` pin CPython **3.13.18**. Breaking changes in 0.8.0 are summarized in [CHANGELOG 0.8.0](https://github.com/jovijovi/pypepper/blob/main/CHANGELOG.md#080) and [Getting Started](getting-started.md#upgrading-from-07x).
 
 Published docs: <https://jovijovi.github.io/pypepper/>
 
@@ -12,7 +12,7 @@ Published docs: <https://jovijovi.github.io/pypepper/>
 | Domain | Package | Role |
 |--------|---------|------|
 | Common | `pypepper.common` | Config, logging, context, cache, crypto, utilities |
-| Event | `pypepper.event` | Signed domain events with JSON marshal |
+| Event | `pypepper.event` | Signed domain events with canonical JSON marshal/unmarshal |
 | FSM | `pypepper.fsm` | Event-triggered finite state machine with rollback |
 | Scheduler | `pypepper.scheduler` | Job → Channel → Worker → Workflow pipeline |
 | Network | `pypepper.network` | FastAPI HTTP server and SSE subsystem |

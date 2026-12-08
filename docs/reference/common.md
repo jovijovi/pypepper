@@ -26,6 +26,10 @@ Shared kernel used by other domains. Narrative guide: [Common](../guides/common.
 
 ::: pypepper.common.tracing
 
+## System
+
+::: pypepper.common.system
+
 ## Crypto
 
 ::: pypepper.common.security.crypto.digest

@@ -88,6 +88,17 @@ sig = ecdsa.sign(b"msg", pem, "sha256")
 assert ecdsa.verify(b"msg", pub, sig, "sha256")
 ```
 
+## Graceful shutdown
+
+```python
+from pypepper.common import system
+
+system.on_shutdown(lambda: print("flushing state"))
+system.handle_signals()
+```
+
+The first `SIGINT` / `SIGTERM` (or `SIGHUP` on POSIX) sets the shutdown flag and raises `SystemExit(0)` so `finally` blocks and registered `atexit` / `on_shutdown()` hooks run cleanly outside the signal handler frame (a second signal forces `os._exit(128 + sig)`).
+
 ## Utilities
 
 ```python
