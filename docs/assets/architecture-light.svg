@@ -1,0 +1,192 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="484" viewBox="0 0 920 484" fill="none" role="img" aria-label="PyPepper Modular Architecture Diagram (light theme)">
+  <title>PyPepper Modular Architecture</title>
+  <defs>
+    <pattern id="grid-light" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" fill-opacity="0.55" />
+    </pattern>
+    <filter id="card-shadow-light" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.05" />
+    </filter>
+    <clipPath id="clip-net-light"><rect x="28" y="166" width="276" height="90" rx="11" /></clipPath>
+    <clipPath id="clip-sch-light"><rect x="322" y="166" width="276" height="90" rx="11" /></clipPath>
+    <clipPath id="clip-hlp-light"><rect x="616" y="166" width="276" height="90" rx="11" /></clipPath>
+    <marker id="arrow-opt-light" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 1 1.2 L 7 4 L 1 6.8 Z" fill="#94A3B8" />
+    </marker>
+    <marker id="arrow-core-light" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 1 1.2 L 7 4 L 1 6.8 Z" fill="#64748B" />
+    </marker>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect x="0.5" y="0.5" width="919" height="483" rx="16" fill="#FAFBFC" stroke="#E2E8F0" />
+  <rect x="1" y="1" width="918" height="482" rx="15.5" fill="url(#grid-light)" />
+
+  <!-- Top Header Strip -->
+  <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace">
+    <rect x="28" y="21" width="8" height="8" rx="2" fill="#DC2626" />
+    <text x="44" y="29" font-size="11" font-weight="600" letter-spacing="1.2" fill="#334155">PYPEPPER · MODULAR ARCHITECTURE</text>
+    <rect x="572" y="14" width="320" height="22" rx="11" fill="#F1F5F9" stroke="#E2E8F0" />
+    <text x="732" y="28.5" text-anchor="middle" font-size="10" font-weight="500" fill="#334155">Python 3.11–3.14 · 5 Core Deps · PEP 562 Lazy</text>
+  </g>
+
+  <!-- ==================== TIER 1: OPTIONAL EXTRAS ==================== -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="28" y="57" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.9" fill="#64748B">OPTIONAL EXTRAS  ·  pip install "pypepper[...]"</text>
+
+    <!-- [http] -->
+    <g filter="url(#card-shadow-light)">
+      <rect x="28" y="66" width="204" height="62" rx="10" fill="#FFFFFF" stroke="#BFDBFE" />
+      <rect x="40" y="77" width="48" height="19" rx="5" fill="#EFF6FF" stroke="#BFDBFE" />
+      <text x="64" y="90" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#1D4ED8">[http]</text>
+      <text x="96" y="91" font-size="12.5" font-weight="600" fill="#0F172A">HTTP &amp; SSE</text>
+      <text x="40" y="114" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#64748B">fastapi · uvicorn</text>
+    </g>
+
+    <!-- [tracing] -->
+    <g filter="url(#card-shadow-light)">
+      <rect x="248" y="66" width="204" height="62" rx="10" fill="#FFFFFF" stroke="#DDD6FE" />
+      <rect x="260" y="77" width="68" height="19" rx="5" fill="#F5F3FF" stroke="#DDD6FE" />
+      <text x="294" y="90" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#6D28D9">[tracing]</text>
+      <text x="336" y="91" font-size="12.5" font-weight="600" fill="#0F172A">OpenTelemetry</text>
+      <text x="260" y="114" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#64748B">otel-api · sdk · otlp-http</text>
+    </g>
+
+    <!-- [sql] -->
+    <g filter="url(#card-shadow-light)">
+      <rect x="468" y="66" width="204" height="62" rx="10" fill="#FFFFFF" stroke="#99F6E4" />
+      <rect x="480" y="77" width="44" height="19" rx="5" fill="#F0FDFA" stroke="#99F6E4" />
+      <text x="502" y="90" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#0F766E">[sql]</text>
+      <text x="532" y="91" font-size="12.5" font-weight="600" fill="#0F172A">SQL Backends</text>
+      <text x="480" y="114" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#64748B">sqlalchemy · psycopg · pymysql</text>
+    </g>
+
+    <!-- [mongo] -->
+    <g filter="url(#card-shadow-light)">
+      <rect x="688" y="66" width="204" height="62" rx="10" fill="#FFFFFF" stroke="#99F6E4" />
+      <rect x="700" y="77" width="58" height="19" rx="5" fill="#F0FDFA" stroke="#99F6E4" />
+      <text x="729" y="90" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#0F766E">[mongo]</text>
+      <text x="766" y="91" font-size="12.5" font-weight="600" fill="#0F172A">MongoDB</text>
+      <text x="700" y="114" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#64748B">mongoengine · pymongo</text>
+    </g>
+  </g>
+
+  <!-- ==================== CONNECTORS: TIER 2 -> TIER 1 (ALL ARROWS = "DEPENDS ON") ==================== -->
+  <g stroke="#94A3B8" stroke-width="1.3" stroke-dasharray="3.5 3" fill="none">
+    <!-- network -> [http] -->
+    <path d="M 130 166 L 130 131" marker-end="url(#arrow-opt-light)" />
+    <!-- network & scheduler -> [tracing] (via common.tracing) -->
+    <path d="M 220 166 L 220 147 L 408 147 L 408 166" />
+    <path d="M 350 147 L 350 131" marker-end="url(#arrow-opt-light)" />
+    <!-- scheduler & helper -> [sql] & [mongo] (symmetric bus) -->
+    <path d="M 512 166 L 512 147 L 790 147 L 790 131" marker-end="url(#arrow-opt-light)" />
+    <path d="M 712 166 L 712 147" />
+    <path d="M 570 147 L 570 131" marker-end="url(#arrow-opt-light)" />
+  </g>
+
+  <!-- ==================== TIER 2: SERVICE & ORCHESTRATION DOMAINS ==================== -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <!-- pypepper.network -->
+    <g filter="url(#card-shadow-light)">
+      <rect x="28" y="166" width="276" height="90" rx="11" fill="#FFFFFF" stroke="#DDE3EC" />
+      <rect x="28" y="166" width="276" height="3.5" fill="#2563EB" clip-path="url(#clip-net-light)" />
+      <text x="42" y="190" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#0F172A">pypepper.network</text>
+      <rect x="234" y="176" width="58" height="18" rx="4" fill="#EFF6FF" stroke="#BFDBFE" />
+      <text x="263" y="188.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#1D4ED8">+ http</text>
+      <text x="42" y="211" font-size="11.5" font-weight="500" fill="#334155">FastAPI HTTP Server &amp; SSE Streams</text>
+      <text x="42" y="230" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.8" fill="#64748B">TLS/mTLS · API-Key Auth · Rate Limit</text>
+      <text x="42" y="245" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.8" fill="#64748B">Replay-Scope Isolation · CR/LF Guard</text>
+    </g>
+
+    <!-- pypepper.scheduler -->
+    <g filter="url(#card-shadow-light)">
+      <rect x="322" y="166" width="276" height="90" rx="11" fill="#FFFFFF" stroke="#FECACA" stroke-width="1.2" />
+      <rect x="322" y="166" width="276" height="3.5" fill="#DC2626" clip-path="url(#clip-sch-light)" />
+      <text x="336" y="190" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#0F172A">pypepper.scheduler</text>
+      <rect x="540" y="176" width="46" height="18" rx="4" fill="#FEF2F2" stroke="#FECACA" />
+      <text x="563" y="188.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#B91C1C">core</text>
+      <!-- Pipeline micro-strip -->
+      <rect x="336" y="200" width="248" height="23" rx="6" fill="#FFF7F7" stroke="#FCA5A5" />
+      <text x="460" y="215" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.2" font-weight="600" fill="#B91C1C">Job → Channel → Worker → Workflow</text>
+      <text x="336" y="244" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.8" fill="#64748B">OCC JobStore · Pagination · Cancel Token</text>
+    </g>
+
+    <!-- pypepper.helper -->
+    <g filter="url(#card-shadow-light)">
+      <rect x="616" y="166" width="276" height="90" rx="11" fill="#FFFFFF" stroke="#DDE3EC" />
+      <rect x="616" y="166" width="276" height="3.5" fill="#0D9488" clip-path="url(#clip-hlp-light)" />
+      <text x="630" y="190" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#0F172A">pypepper.helper</text>
+      <rect x="802" y="176" width="78" height="18" rx="4" fill="#F0FDFA" stroke="#99F6E4" />
+      <text x="841" y="188.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#0F766E">+ sql/mongo</text>
+      <text x="630" y="211" font-size="11.5" font-weight="500" fill="#334155">Thin Database Connectors</text>
+      <text x="630" y="230" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.8" fill="#64748B">PostgreSQL · MySQL · MongoDB</text>
+      <text x="630" y="245" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.8" fill="#64748B">SQL SELECT 1 Probe · URI Cred Quote</text>
+    </g>
+  </g>
+
+  <!-- ==================== CONNECTORS: TIER 2 -> TIER 3 & TIER 4 ==================== -->
+  <g stroke="#64748B" stroke-width="1.3" fill="none">
+    <!-- scheduler -> helper (optional durable store) -->
+    <path d="M 598 211 L 613 211" stroke="#94A3B8" stroke-dasharray="3 2.5" marker-end="url(#arrow-opt-light)" />
+    <!-- scheduler -> event & fsm -->
+    <path d="M 412 256 L 412 271 L 240 271 L 240 282" marker-end="url(#arrow-core-light)" />
+    <path d="M 508 256 L 508 271 L 680 271 L 680 282" marker-end="url(#arrow-core-light)" />
+    <!-- scheduler -> common (direct center drop with clean arc bridge over fsm -> event) -->
+    <path d="M 460 256 L 460 311 A 6 6 0 0 1 460 323 L 460 368" marker-end="url(#arrow-core-light)" />
+    <!-- network -> common (clean outer left rail bypassing Tier 3) -->
+    <path d="M 88 256 L 88 271 L 16 271 L 16 409 L 25 409" marker-end="url(#arrow-core-light)" />
+  </g>
+
+  <!-- ==================== TIER 3: CORE DOMAIN PRIMITIVES ==================== -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <!-- pypepper.event -->
+    <g filter="url(#card-shadow-light)">
+      <rect x="28" y="285" width="420" height="64" rx="11" fill="#FFFFFF" stroke="#DDE3EC" />
+      <text x="44" y="309" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#0F172A">pypepper.event</text>
+      <rect x="390" y="295" width="46" height="18" rx="4" fill="#FEF2F2" stroke="#FECACA" />
+      <text x="413" y="307.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#B91C1C">core</text>
+      <text x="44" y="331" font-size="10.5" fill="#334155">Canonical JSON · marshal/unmarshal · ECDSA sign &amp; verify · __slots__</text>
+    </g>
+
+    <!-- fsm -> event connector -->
+    <path d="M 472 317 L 451 317" stroke="#64748B" stroke-width="1.3" marker-end="url(#arrow-core-light)" />
+
+    <!-- pypepper.fsm -->
+    <g filter="url(#card-shadow-light)">
+      <rect x="472" y="285" width="420" height="64" rx="11" fill="#FFFFFF" stroke="#DDE3EC" />
+      <text x="488" y="309" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#0F172A">pypepper.fsm</text>
+      <rect x="834" y="295" width="46" height="18" rx="4" fill="#FEF2F2" stroke="#FECACA" />
+      <text x="857" y="307.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#B91C1C">core</text>
+      <text x="488" y="331" font-size="10.5" fill="#334155">Finite State Machine · Tuple keys · Handler rollback · State restore</text>
+    </g>
+  </g>
+
+  <!-- ==================== CONNECTORS: TIER 3 -> TIER 4 ==================== -->
+  <g stroke="#64748B" stroke-width="1.3" fill="none">
+    <path d="M 240 349 L 240 368" marker-end="url(#arrow-core-light)" />
+    <path d="M 680 349 L 680 368" marker-end="url(#arrow-core-light)" />
+  </g>
+
+  <!-- ==================== TIER 4: CORE KERNEL FOUNDATION ==================== -->
+  <g filter="url(#card-shadow-light)" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect x="28" y="371" width="864" height="76" rx="12" fill="#FFFFFF" stroke="#FECACA" stroke-width="1.2" />
+    <text x="44" y="395" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="700" fill="#0F172A">pypepper.common</text>
+    <text x="186" y="395" font-size="11" font-weight="500" fill="#334155">Shared Kernel · Config · Loguru · Context · Cache · Crypto · Shutdown · stdlib Time · Tracing</text>
+    <rect x="830" y="381" width="46" height="19" rx="4" fill="#FEF2F2" stroke="#FECACA" />
+    <text x="853" y="394" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#B91C1C">core</text>
+
+    <!-- 5 Core Dependencies Strip -->
+    <rect x="44" y="408" width="832" height="27" rx="7" fill="#F8FAFC" stroke="#E2E8F0" />
+    <text x="58" y="425.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#64748B">DEFAULT INSTALL (5 DEPS):</text>
+    <text x="228" y="425.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.2" font-weight="500" fill="#0F172A">cachetools · cryptography · loguru · python-box · pyyaml</text>
+    <text x="862" y="425.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#64748B">+ stdlib datetime / zoneinfo</text>
+  </g>
+
+  <!-- Bottom Arrow Legend -->
+  <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.8" fill="#64748B">
+    <line x1="28" y1="466" x2="52" y2="466" stroke="#64748B" stroke-width="1.3" marker-end="url(#arrow-core-light)" />
+    <text x="60" y="469.5">core dependency</text>
+    <line x1="184" y1="466" x2="208" y2="466" stroke="#94A3B8" stroke-width="1.3" stroke-dasharray="3.5 3" marker-end="url(#arrow-opt-light)" />
+    <text x="216" y="469.5">optional extra / durable store dependency (A → B = A depends on B)</text>
+  </g>
+</svg>
