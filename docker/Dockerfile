@@ -5,7 +5,7 @@
 # IMAGE_TAG when bumping by hand. UV_IMAGE stays ARG-indirect (not the
 # primary Dependabot target). Dependabot cannot update ARG-interpolated FROM.
 
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.12
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.13
 
 FROM ${UV_IMAGE} AS uvbin
 
