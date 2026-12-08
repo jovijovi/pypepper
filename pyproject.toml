@@ -15,9 +15,9 @@ classifiers = [
 ]
 dependencies = [
     "cachetools~=8.0.5",
-    "cryptography~=51.0.0",
+    "cryptography~=51.0.1",
     "loguru~=0.8.0",
-    "python-box~=8.0.1",
+    "python-box~=8.1.0",
     "pyyaml~=6.0.4",
 ]
 
@@ -86,7 +86,7 @@ dev = [
     "build==1.6.1",
     "coverage==7.18.0",
     # Starlette 1.6 TestClient requires httpx2; the httpx fallback warns.
-    "httpx2>=2.17.1",
+    "httpx2>=2.18.1",
     "mkdocs-material>=9.8.2",
     "mkdocstrings[python]>=1.0.8",
     "mypy==2.4.1",
@@ -98,7 +98,7 @@ dev = [
     "pytest-cov==7.1.0",
     "ruff~=0.17.6",
     "twine==7.0.0",
-    "types-PyYAML>=6.0.12.20261122"
+    "types-PyYAML>=6.0.12.20261206"
 ]
 
 [tool.coverage.run]
