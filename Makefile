@@ -13,6 +13,10 @@ PYTHON_PATH=$(PROJECT_DIR)
 DOCKER_DIR:=$(PROJECT_DIR)/docker
 DOCKER_FILE=./docker/Dockerfile
 
+ACTIVE_VENV=$(if $(and $(VIRTUAL_ENV),$(wildcard $(VIRTUAL_ENV)/bin/python)),$(patsubst %/,%,$(VIRTUAL_ENV)),$(if $(wildcard $(PROJECT_DIR)/.venv/bin/python),$(PROJECT_DIR)/.venv,))
+BIN_PREFIX=$(if $(ACTIVE_VENV),$(ACTIVE_VENV)/bin/,)
+PYTHON=$(if $(ACTIVE_VENV),$(ACTIVE_VENV)/bin/python,python3)
+
 VERSION=$(GIT_BRANCH).$(GIT_COMMIT)
 COMMIT_TIME=$(shell git show -s --format=%cd $(GIT_COMMIT) --date=format:"%Y%m%d%H%M")
 BUILD_TIME=$(shell date -u '+%Y%m%d%H%M')
@@ -27,40 +31,39 @@ all: test clean docker
 build-prepare: clean
 	@echo "[BUILD] Prepare for building..."
 	mkdir -p $(APP_DIR)
-	uv pip install -r requirements-dev.txt
+	uv sync --locked --all-extras --dev
 
 lint:
 	@echo "[BUILD] Running ruff and mypy..."
-	ruff check pypepper scripts example
-	ruff format --check pypepper scripts example
-	mypy pypepper
-	mypy --explicit-package-bases scripts example
+	"$(BIN_PREFIX)ruff" check pypepper scripts example
+	"$(BIN_PREFIX)ruff" format --check pypepper scripts example
+	"$(BIN_PREFIX)mypy" pypepper
+	"$(BIN_PREFIX)mypy" --explicit-package-bases scripts example
 
 docs:
 	@echo "[BUILD] Building documentation..."
-	mkdocs build --strict
+	"$(BIN_PREFIX)mkdocs" build --strict
 
 docs-serve:
 	@echo "[BUILD] Serving documentation..."
-	mkdocs serve
+	"$(BIN_PREFIX)mkdocs" serve
 
 audit:
 	@echo "[BUILD] Auditing production requirements and locked uv.lock graph..."
-	python3 -m pip install -q 'pip-audit==2.10.1'
-	python3 ./scripts/pip_audit.py
+	"$(PYTHON)" -m pip install -q 'pip-audit==2.10.1'
+	"$(PYTHON)" ./scripts/pip_audit.py
 
 check: lint
 	@echo "[BUILD] Checking mutable class attributes..."
-	python3 ./scripts/check_mutable_class_attrs.py
+	"$(PYTHON)" ./scripts/check_mutable_class_attrs.py
 
 test: clean check
 	@echo "[BUILD] Testing"
-	pytest --cov=pypepper --cov-report=xml:coverage.xml --cov-report=term --cov-fail-under=90 tests/
+	"$(BIN_PREFIX)pytest" --cov=pypepper --cov-report=xml:coverage.xml --cov-report=term --cov-fail-under=90 tests/
 
 build: build-prepare
 	@echo "[BUILD] Building binary"
-	uv pip install -r requirements.txt
-	python ./scripts/build.py
+	"$(PYTHON)" ./scripts/build.py
 	@echo $(VERSION_INFO) > $(APP_DIR)/git.json
 
 docker:
@@ -84,12 +87,12 @@ clean:
 	@echo "[BUILD] Cleaned"
 
 publish-test: clean
-	python3 -m build
-	python3 -m twine upload --verbose --repository testpypi dist/*
+	"$(PYTHON)" -m build
+	"$(PYTHON)" -m twine upload --verbose --repository testpypi dist/*
 
 publish: clean
-	python3 -m build
-	python3 -m twine upload --repository pypi dist/*
+	"$(PYTHON)" -m build
+	"$(PYTHON)" -m twine upload --repository pypi dist/*
 
 help:
 	@cat ./docs/makefile/help.txt

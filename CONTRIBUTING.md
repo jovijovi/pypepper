@@ -11,7 +11,7 @@ Do **not** open a public issue for security-sensitive reports. Follow
 ## Development setup
 
 ```shell
-make build-prepare   # clean + install requirements-dev.txt
+make build-prepare   # clean + uv sync --locked --all-extras --dev
 make check           # ruff + mypy + mutable class-attr guard
 make test            # check + pytest with coverage (>= 90%)
 ```
