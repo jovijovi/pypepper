@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0
+
 ### Breaking
 - **Graceful signal shutdown**: `pypepper.common.system.shutdown()` and `handler()` no longer call `os.abort()` (exit code 134); first signal sets the shutdown flag and raises `SystemExit(0)` so `finally` blocks and `atexit` hooks flush tracing and close logs cleanly outside the signal frame (second signal forces `os._exit(128 + sig)`).
 - **HTTP tracing privacy & OTLP batching**: `TracingMiddleware` no longer records `url.query` by default (opt in via `tracing.recordQuery: true` or `TracingMiddleware(..., record_query=True)`), and OTLP HTTP export now uses `BatchSpanProcessor` by default (set `tracing.otlp.batch: false` for `SimpleSpanProcessor`).
@@ -18,6 +20,7 @@
 - `IJobStore.list(channel_id=None, *, limit=None, offset=0)`: backward-compatible deterministic `(created, id)` pagination across `InMemoryJobStore`, `SqlJobStore`, and `MongoJobStore`.
 - `SqlJobStore.dispose()` / `close()` and context manager support, `pool_pre_ping=True`, and `idx_scheduler_jobs_channel_id` index creation (including legacy schema migration).
 - `pypepper.common.tracing.is_tracing_available()` and zero-dependency NoOp tracer fallback so core `common`, `event`, `fsm`, and `scheduler` modules run without `[tracing]` or `[http]` installed.
+- `pypepper.__version__`: package-level version attribute backed by `importlib.metadata` with source-checkout fallback matching `pyproject.toml`.
 
 ### Fixed
 - **SSE stream cleanup**: `sse_stream()` now cancels the background `generate_events` task inside `finally` (fixing background task leaks on client `aclose()`), isolates `on_disconnect` failures from `connection_manager.disconnect()`, wakes blocked streams immediately on server-side `disconnect()`, preserves empty `raw_data=""` lines, avoids double-counting replaced `connection_id`s against connection limits, and guards disconnect removal by connection identity so replaced streams cannot evict their replacement.
@@ -29,9 +32,13 @@
 - **Local dev environment sync**: included `pypepper[all]` in `[dependency-groups] dev` so default `uv sync` and `uv run` retain all optional extras for `mypy` and full tests; updated `Makefile` so `make build-prepare` runs `uv sync --locked --all-extras --dev` and Python/CLI `make` targets (`lint`, `check`, `test`, `docs`, `docs-serve`, `audit`, `build`, `publish*`) auto-resolve `VIRTUAL_ENV` or `.venv/bin` while preserving `PATH` fallback for CI.
 
 ### Changed
+- Production and optional extra dependencies: `cachetools` 7.2.5 → 8.0.5, `cryptography` 50.0.2 → 51.0.1, `fastapi` 0.162.0 → 0.165.1, `uvicorn` 0.54.0 → 0.55.0, `loguru` 0.7.3 → 0.8.0, `python-box` 7.4.1 → 8.1.0, `pymysql` 1.2.3 → 1.2.4, `psycopg` 3.3.6 → 3.3.9, `pyyaml` 6.0.3 → 6.0.4, `sqlalchemy` 2.1.6 → 2.1.9, and OpenTelemetry API/SDK/OTLP HTTP exporter 1.45.1 → 1.45.3.
+- Development dependencies: `coverage` 7.17.0 → 7.18.0, `httpx2` `>=2.16.0` → `>=2.18.1`, `mkdocs-material` `>=9.8.0` → `>=9.8.2`, `mypy` 2.4.0 → 2.4.1, `packaging` 26.3 → 26.4, `pip` `~=26.2.2` → `~=26.3`, `pytest` 9.1.1 → 9.2.0, `pytest-asyncio` 1.4.1 → 1.5.0, `ruff` `~=0.17.2` → `~=0.17.6`, and `types-PyYAML` `>=6.0` → `>=6.0.12.20261206`.
 - Transitive `dnspython` 2.8.0 → 2.9.2 (uv floor `dnspython>=2.9.2`; 2.9.0 does not close CVE-2026-128089). Closes CVE-2026-114605 and CVE-2026-128089. `pymongo` stays 4.18.3.
+- Transitive `filelock` 4.2.4 → 4.3.3 (uv floor `filelock>=4.3.0`; closes CVE-2026-144333..144405). `cachecontrol` stays 0.14.4.
 - Replaced `arrow` in `pypepper/common/utils/time.py` with Python 3.11+ stdlib `datetime` + `zoneinfo`, removing `arrow` and `python-dateutil` from runtime dependencies.
 - Expanded `make lint` (`ruff` and `mypy`) to cover `scripts/` and `example/`, trimmed redundant `apt` packages from the `docker/Dockerfile` builder stage, and added `scripts/pip_audit.py` + `scripts/check_core_imports.py` checks to `.github/workflows/publish.yml`.
+- Docker image Python 3.13.16 → 3.13.18 (`Makefile` `PYTHON_VER`, `.python-version`, and `FROM python:3.13.18-slim-trixie`); Dockerfile syntax 1.28.0 → 1.29.0; Docker uv image 0.13.5 → 0.13.13; devenv Postgres image bumped to 18.7.
 
 ## 0.7.3
 

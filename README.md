@@ -48,7 +48,7 @@ Source under [`docs/`](docs/index.md). Local preview: `make docs-serve`.
 | | Package | Role |
 |:--|:--|:--|
 | **Common** | `pypepper.common` | Config, logging, context, cache, crypto, utilities |
-| **Event** | `pypepper.event` | Signed domain events with JSON marshal |
+| **Event** | `pypepper.event` | Signed domain events with JSON marshal/unmarshal |
 | **FSM** | `pypepper.fsm` | Event-triggered state machine with rollback |
 | **Scheduler** | `pypepper.scheduler` | `Job → Channel → Worker → Workflow` + pluggable job stores |
 | **Network** | `pypepper.network` | FastAPI HTTP server and SSE subsystem |
