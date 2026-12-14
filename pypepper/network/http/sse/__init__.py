@@ -8,8 +8,8 @@ from pypepper.common._optional import LazyExport, make_lazy_getattr
 
 if TYPE_CHECKING:
     from pypepper.network.http.sse.event import SSEEvent
-    from pypepper.network.http.sse.security import require_sse_api_key
-    from pypepper.network.http.sse.stream import sse_stream
+    from pypepper.network.http.sse.security import require_sse_api_key, verify_sse_api_key
+    from pypepper.network.http.sse.stream import sse_response, sse_stream
 
 __getattr__ = make_lazy_getattr(
     __name__,
@@ -20,6 +20,12 @@ __getattr__ = make_lazy_getattr(
             "http",
             attr="require_sse_api_key",
         ),
+        "verify_sse_api_key": LazyExport(
+            "pypepper.network.http.sse.security",
+            "http",
+            attr="verify_sse_api_key",
+        ),
+        "sse_response": LazyExport("pypepper.network.http.sse.stream", "http", attr="sse_response"),
         "sse_stream": LazyExport("pypepper.network.http.sse.stream", "http", attr="sse_stream"),
     },
 )
@@ -27,5 +33,7 @@ __getattr__ = make_lazy_getattr(
 __all__ = [
     "SSEEvent",
     "require_sse_api_key",
+    "sse_response",
     "sse_stream",
+    "verify_sse_api_key",
 ]

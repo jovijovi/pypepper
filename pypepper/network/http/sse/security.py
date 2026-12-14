@@ -1,9 +1,13 @@
-"""SSE API key authentication helpers."""
+"""SSE API key authentication and rate-limiting helpers."""
 
 from __future__ import annotations
 
+import contextlib
+import inspect
 import os
 import time
+import typing
+from collections import OrderedDict
 from collections.abc import Callable
 from functools import wraps
 from hmac import compare_digest
@@ -75,14 +79,14 @@ def reset_auth_disabled_warning() -> None:
 
 
 class SSESecurityManager:
-    """SSE Security Manager (API Key authentication + fixed-window rate limiting)."""
+    """SSE Security Manager (API Key authentication + O(1) fixed-window rate limiting)."""
 
     RATE_LIMIT_WINDOW_SECONDS = 60.0
     RATE_LIMIT_MAX_BUCKETS = 10000
 
     _instance: SSESecurityManager | None = None
     _init_lock = Lock()
-    _rate_limit_buckets: dict[str, tuple[float, int]]
+    _rate_limit_buckets: OrderedDict[str, tuple[float, int]]
     _rate_limit_lock: Lock
     _clock: Callable[[], float]
 
@@ -90,7 +94,7 @@ class SSESecurityManager:
         with cls._init_lock:
             if cls._instance is None:
                 inst = super().__new__(cls)
-                inst._rate_limit_buckets = {}
+                inst._rate_limit_buckets = OrderedDict()
                 inst._rate_limit_lock = Lock()
                 inst._clock = time.monotonic
                 cls._instance = inst
@@ -106,7 +110,7 @@ class SSESecurityManager:
 
     def _validate_api_key(self, api_key: str | None) -> bool:
         """Validate API Key; returns True if valid."""
-        if not api_key:
+        if not isinstance(api_key, str) or not api_key:
             return False
 
         sse_config = config.get_yml_config().sse
@@ -118,7 +122,13 @@ class SSESecurityManager:
             return True
 
         valid_keys = list(sse_config.authentication.validKeys or [])
-        return any(compare_digest(api_key, key) for key in valid_keys if isinstance(key, str))
+        # Compare UTF-8 bytes so non-ASCII header characters never raise TypeError.
+        api_key_bytes = api_key.encode("utf-8")
+        matched = False
+        for key in valid_keys:
+            if isinstance(key, str):
+                matched |= compare_digest(api_key_bytes, key.encode("utf-8"))
+        return matched
 
     def _check_rate_limit(self, client_id: str) -> bool:
         """Check fixed-window rate limit (monotonic 60s window); returns True if within limit."""
@@ -137,21 +147,27 @@ class SSESecurityManager:
 
         with self._rate_limit_lock:
             entry = self._rate_limit_buckets.get(key)
-            if entry is None or (now - entry[0]) >= window:
+            if entry is not None and (now - entry[0]) >= window:
+                del self._rate_limit_buckets[key]
+                entry = None
+
+            if entry is None:
                 if len(self._rate_limit_buckets) >= self.RATE_LIMIT_MAX_BUCKETS:
-                    expired = [k for k, (ws, _) in self._rate_limit_buckets.items() if (now - ws) >= window]
-                    for k in expired:
-                        del self._rate_limit_buckets[k]
-                    if len(self._rate_limit_buckets) >= self.RATE_LIMIT_MAX_BUCKETS:
-                        oldest_key = min(self._rate_limit_buckets, key=lambda k: self._rate_limit_buckets[k][0])
-                        del self._rate_limit_buckets[oldest_key]
+                    # OrderedDict preserves creation window_start order; purge expired heads in O(1) amortized.
+                    while self._rate_limit_buckets:
+                        _, (head_ws, _) = next(iter(self._rate_limit_buckets.items()))
+                        if (now - head_ws) < window:
+                            break
+                        self._rate_limit_buckets.popitem(last=False)
+                    if len(self._rate_limit_buckets) >= self.RATE_LIMIT_MAX_BUCKETS and self.RATE_LIMIT_MAX_BUCKETS > 0:
+                        self._rate_limit_buckets.popitem(last=False)
                 self._rate_limit_buckets[key] = (now, 1)
                 return True
 
             window_start, count = entry
             if count >= max_requests:
                 return False
-            # Keep original window_start so hits never extend the window.
+            # Keep original window_start and position so hits never extend the window.
             self._rate_limit_buckets[key] = (window_start, count + 1)
             return True
 
@@ -169,9 +185,86 @@ class SSESecurityManager:
 sse_security = SSESecurityManager()
 
 
+def _authenticate_and_limit_request(request: Request) -> str:
+    """Validate auth configuration, API key, and rate limit for ``request``."""
+    sse_config = config.get_yml_config().sse
+    if not sse_config.authentication.enabled and not _auth_off_allowed():
+        _warn_auth_off_blocked_once()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=AUTH_OFF_BLOCKED_DETAIL,
+        )
+
+    authorization = request.headers.get("Authorization", "")
+    bearer = ""
+    if authorization.lower().startswith("bearer "):
+        bearer = authorization[7:].strip()
+
+    api_key = request.headers.get("X-API-Key") or bearer or None
+
+    if not SSESecurityManager.validate_api_key(api_key):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    client_id = api_key or ""
+    if not SSESecurityManager.check_rate_limit(client_id):
+        max_requests = sse_config.rateLimit.maxRequestsPerMinute
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded (max {max_requests} requests/minute)",
+        )
+
+    request.state.api_key = api_key
+    request.state.client_ip = request.client.host if request.client is not None else None
+    return client_id
+
+
+async def verify_sse_api_key(request: Request) -> str:
+    """FastAPI dependency that enforces SSE API key authentication and rate limiting."""
+    return _authenticate_and_limit_request(request)
+
+
+def _find_request_param_name(func: Callable[..., Any], sig: inspect.Signature) -> str | None:
+    hints: dict[str, Any] = {}
+    with contextlib.suppress(Exception):
+        hints = typing.get_type_hints(func)
+    # Prefer explicit Request type annotations over param name so ``request: str`` cannot shadow ``req: Request``.
+    for name, param in sig.parameters.items():
+        ann = hints.get(name, param.annotation)
+        if ann is Request or ann == "Request":
+            return name
+    if "request" in sig.parameters:
+        return "request"
+    return None
+
+
+def _extract_request_arg(
+    func: Callable[..., Any],
+    sig: inspect.Signature,
+    request_param_name: str | None,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Request:
+    if request_param_name is not None:
+        bound = sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+        candidate = bound.arguments.get(request_param_name)
+        if candidate is not None:
+            return typing.cast(Request, candidate)
+
+    for value in (*args, *kwargs.values()):
+        if isinstance(value, Request) or (hasattr(value, "headers") and hasattr(value, "state")):
+            return typing.cast(Request, value)
+
+    raise TypeError(f"{func.__name__} must accept a Request parameter")
+
+
 def require_sse_api_key(func: Callable[..., Any]) -> Callable[..., Any]:
     """
-    API Key authentication decorator
+    API Key authentication decorator (supports arbitrary FastAPI parameter order).
 
     Supports:
     1. Header: X-API-Key: your-key
@@ -183,50 +276,18 @@ def require_sse_api_key(func: Callable[..., Any]) -> Callable[..., Any]:
     unless ``PYPEPPER_SSE_ALLOW_AUTH_OFF`` is set (local experiments only).
 
     Usage:
-        @app.get('/sse')
+        @app.get('/sse/{topic}')
         @require_sse_api_key
-        async def sse_endpoint(request: Request):
+        async def sse_endpoint(topic: str, request: Request):
             ...
     """
+    sig = inspect.signature(func)
+    request_param_name = _find_request_param_name(func, sig)
 
     @wraps(func)
-    async def wrapper(request: Request, *args: Any, **kwargs: Any) -> Any:
-        sse_config = config.get_yml_config().sse
-        if not sse_config.authentication.enabled and not _auth_off_allowed():
-            _warn_auth_off_blocked_once()
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=AUTH_OFF_BLOCKED_DETAIL,
-            )
-
-        authorization = request.headers.get("Authorization", "")
-        bearer = ""
-        if authorization.lower().startswith("bearer "):
-            bearer = authorization[7:].strip()
-
-        api_key = request.headers.get("X-API-Key") or bearer or None
-
-        # Validate API Key
-        if not SSESecurityManager.validate_api_key(api_key):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or missing API key",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
-        # Rate limit check
-        client_id = api_key or ""
-        if not SSESecurityManager.check_rate_limit(client_id):
-            max_requests = sse_config.rateLimit.maxRequestsPerMinute
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded (max {max_requests} requests/minute)",
-            )
-
-        # Store metadata in request state for later use
-        request.state.api_key = api_key
-        request.state.client_ip = request.client.host if request.client is not None else None
-
-        return await func(request, *args, **kwargs)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        request = _extract_request_arg(func, sig, request_param_name, args, kwargs)
+        _authenticate_and_limit_request(request)
+        return await func(*args, **kwargs)
 
     return wrapper

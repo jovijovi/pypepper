@@ -1,29 +1,77 @@
-"""Default HTTP handler registration and middleware."""
+"""Default HTTP handler registration and pure-ASGI middleware."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import re
 
-from fastapi import FastAPI, Request
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from fastapi import FastAPI
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from pypepper.common.log import log
 from pypepper.common.utils import uuid
 from pypepper.network.http.handlers.base import health, metrics, ping
 from pypepper.network.http.interfaces import ITaskHandler
 
+_REQUEST_ID_MAX_LEN = 128
+_REQUEST_ID_RE = re.compile(rf"^[A-Za-z0-9._:/-]{{1,{_REQUEST_ID_MAX_LEN}}}$")
 
-class RequestIdMiddleware(BaseHTTPMiddleware):
-    """Inject X-Request-ID and emit a basic access log line."""
 
-    async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-        req_id = request.headers.get("X-Request-ID") or uuid.new_uuid()
-        request.state.request_id = req_id
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = req_id
-        log.request_id(req_id).info(f"{request.method} {request.url.path} -> {response.status_code}")
-        return response
+def _sanitize_request_id(raw: str | None) -> str | None:
+    """Accept bounded printable request IDs; reject CR/LF, spaces, and control characters."""
+    if not isinstance(raw, str) or not _REQUEST_ID_RE.fullmatch(raw):
+        return None
+    return raw
+
+
+def _sanitize_log_path(path: str) -> str:
+    """Escape ASCII control characters in request paths before logging."""
+    return "".join(
+        "\\r"
+        if ch == "\r"
+        else "\\n"
+        if ch == "\n"
+        else (f"\\x{ord(ch):02x}" if ord(ch) < 0x20 or ord(ch) == 0x7F else ch)
+        for ch in path
+    )
+
+
+class RequestIdMiddleware:
+    """Pure-ASGI middleware injecting sanitized X-Request-ID and access logs."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        req_id = _sanitize_request_id(Headers(scope=scope).get("x-request-id")) or uuid.new_uuid()
+        state = scope.setdefault("state", {})
+        if isinstance(state, dict):
+            state["request_id"] = req_id
+
+        method = str(scope.get("method", ""))
+        safe_path = _sanitize_log_path(str(scope.get("path", "")))
+        status_code: int | None = None
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message["status"])
+                MutableHeaders(scope=message)["X-Request-ID"] = req_id
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except BaseException:
+            final_status = status_code if status_code is not None else 500
+            log.request_id(req_id).info("{} {} -> {}", method, safe_path, final_status)
+            raise
+
+        if status_code is not None:
+            log.request_id(req_id).info("{} {} -> {}", method, safe_path, status_code)
 
 
 class BaseHandlers(ITaskHandler):
@@ -48,7 +96,7 @@ class BaseHandlers(ITaskHandler):
         # whenever a TracerProvider is installed. That duplicates TracingMiddleware.
         _disable_fastapi_server_spans(app)
         # Starlette runs last-added middleware first. Tracing is outer; RequestId runs
-        # inside the span so request_id is available after call_next.
+        # inside so request_id is populated on scope["state"] before Tracing finishes.
         app.add_middleware(RequestIdMiddleware)
         from pypepper.common.tracing import is_tracing_available
 

@@ -1,8 +1,9 @@
 import asyncio
 
 import pytest
+
 from pypepper.exceptions import InternalException
-from pypepper.network.http.sse.connection import SSEConnection, SSEConnectionManager
+from pypepper.network.http.sse.connection import SSEConnection, SSEConnectionLimitError, SSEConnectionManager
 from pypepper.network.http.sse.event import SSEEvent
 
 
@@ -396,6 +397,72 @@ async def test_connect_replaces_existing_id_at_capacity():
     finally:
         manager.MAX_CONNECTIONS = original_limit
         await manager.disconnect("same-id")
+
+
+@pytest.mark.asyncio
+async def test_connection_limit_errors_carry_http_status_and_subclass_internal_exception():
+    manager = SSEConnectionManager()
+    orig_total = manager.MAX_CONNECTIONS
+    orig_ip = manager.MAX_CONNECTIONS_PER_IP
+    try:
+        manager.MAX_CONNECTIONS = 1
+        manager.MAX_CONNECTIONS_PER_IP = 5
+        await manager.connect(connection_id="cap-total-1")
+        with pytest.raises(SSEConnectionLimitError) as total_exc:
+            await manager.connect(connection_id="cap-total-2")
+        assert isinstance(total_exc.value, InternalException)
+        assert total_exc.value.status_code == 503
+
+        manager.MAX_CONNECTIONS = 10
+        manager.MAX_CONNECTIONS_PER_IP = 1
+        await manager.connect(connection_id="cap-ip-1", client_ip="10.0.0.5")
+        with pytest.raises(SSEConnectionLimitError) as ip_exc:
+            await manager.connect(connection_id="cap-ip-2", client_ip="10.0.0.5")
+        assert isinstance(ip_exc.value, InternalException)
+        assert ip_exc.value.status_code == 429
+    finally:
+        manager.MAX_CONNECTIONS = orig_total
+        manager.MAX_CONNECTIONS_PER_IP = orig_ip
+        await manager.disconnect_all()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_all_closes_all_active_connections():
+    manager = SSEConnectionManager()
+    c1 = await manager.connect(connection_id="all-1")
+    c2 = await manager.connect(connection_id="all-2")
+    closed_count = await manager.disconnect_all()
+    assert closed_count >= 2
+    assert c1.is_closed() is True
+    assert c2.is_closed() is True
+    assert manager.get_all_connections() == []
+
+
+@pytest.mark.asyncio
+async def test_connect_and_broadcast_atomic_replay_ordering():
+    manager = SSEConnectionManager()
+    manager.clear_replay_log()
+    manager.record_event(SSEEvent(data={"n": 1}, id="atom-1"), scope="atomic")
+    manager.record_event(SSEEvent(data={"n": 2}, id="atom-2"), scope="atomic")
+
+    async def delayed_connect():
+        return await manager.connect(
+            connection_id="atomic-sub",
+            last_event_id="atom-1",
+            replay_scope="atomic",
+        )
+
+    sub, sent = await asyncio.gather(
+        delayed_connect(),
+        manager.broadcast(SSEEvent(data={"n": 3}, id="atom-3"), replay_scope="atomic"),
+    )
+    assert sent in (0, 1)
+
+    ids: list[str | None] = []
+    while not sub._queue.empty():
+        ids.append(sub._queue.get_nowait().id)
+    assert ids == ["atom-2", "atom-3"]
+    await manager.disconnect("atomic-sub")
 
 
 if __name__ == "__main__":

@@ -44,16 +44,24 @@ def not_found(code: str = "404") -> JSONResponse:
     )
 
 
-def error(e: Exception, code: str | None = None) -> JSONResponse:
-    if e:
+def error(
+    e: Exception | None,
+    code: str | None = None,
+    *,
+    msg: str = "Internal server error",
+    expose_detail: bool = False,
+) -> JSONResponse:
+    """Return an HTTP 500 JSON error response while logging ``e`` internally."""
+    if e is not None:
         log.error("message={}", e)
 
+    client_msg = str(e) if (expose_detail and e is not None) else msg
     return JSONResponse(
         status_code=http.HTTPStatus.INTERNAL_SERVER_ERROR,
         content=jsonable_encoder(
             {
                 "code": code,
-                "msg": str(e),
+                "msg": client_msg,
             }
         ),
     )

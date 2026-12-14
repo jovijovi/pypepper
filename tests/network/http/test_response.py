@@ -36,9 +36,25 @@ def test_bad_request_and_not_found():
     assert body["msg"] == "Not found"
 
 
-def test_error_includes_exception_message():
-    resp = response.error(RuntimeError("explode"), code="500")
+def test_error_sanitizes_exception_message_by_default(monkeypatch):
+    logged: list[str] = []
+    monkeypatch.setattr(response.log, "error", lambda msg, *a: logged.append(str(a[0]) if a else str(msg)))
+
+    resp = response.error(RuntimeError("secret-db-password"), code="500")
     assert resp.status_code == 500
     body = json.loads(resp.body)
     assert body["code"] == "500"
-    assert body["msg"] == "explode"
+    assert body["msg"] == "Internal server error"
+    assert "secret-db-password" not in resp.body.decode()
+    assert logged == ["secret-db-password"]
+
+
+def test_error_custom_msg_none_and_explicit_detail():
+    custom = response.error(RuntimeError("internal"), code="E1", msg="Request failed")
+    assert json.loads(custom.body) == {"code": "E1", "msg": "Request failed"}
+
+    none_err = response.error(None, code="E2")
+    assert json.loads(none_err.body) == {"code": "E2", "msg": "Internal server error"}
+
+    exposed = response.error(RuntimeError("safe detail"), code="E3", expose_detail=True)
+    assert json.loads(exposed.body) == {"code": "E3", "msg": "safe detail"}

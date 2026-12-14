@@ -1,4 +1,5 @@
 import pytest
+
 from pypepper.network.http import server
 from pypepper.network.http.interfaces import ITaskHandler
 
@@ -203,3 +204,33 @@ def test_run_with_tls_omits_ca_when_mutual_tls_false(monkeypatch):
     assert "ssl_ca_certs" not in captured
     assert "ssl_cert_reqs" not in captured
     assert captured["ssl_certfile"] == "/tmp/cert.pem"
+    assert captured["timeout_graceful_shutdown"] == 10
+    assert "forwarded_allow_ips" not in captured
+
+
+def test_run_with_tls_forwards_shutdown_timeout_and_proxy_allowlist(monkeypatch):
+    class _Https:
+        certFile = "/tmp/cert.pem"
+        keyFile = "/tmp/key.pem"
+        caFile = ""
+        mutualTLS = False
+
+    class _Network:
+        gracefulShutdownTimeoutSeconds = 15
+        forwardedAllowIps = "10.0.0.0/8"
+        httpsServer = _Https()
+
+    class _Cfg:
+        network = _Network()
+
+    monkeypatch.setattr(
+        "pypepper.network.http.server.config.get_yml_config",
+        lambda: _Cfg(),
+    )
+
+    captured = {}
+    monkeypatch.setattr(server.uvicorn, "run", lambda _app, **kwargs: captured.update(kwargs))
+
+    server.run_with_tls(55652, _EmptyHandlers(), host="127.0.0.1")
+    assert captured["timeout_graceful_shutdown"] == 15
+    assert captured["forwarded_allow_ips"] == "10.0.0.0/8"

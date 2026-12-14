@@ -15,14 +15,13 @@ class BaseSSEHandler(ISSEHandler):
 
         :param connection: SSE connection
         """
-        # Send welcome message (private to this connection; never recorded for shared replay)
+        # Send welcome message (private to this connection; omit id so Last-Event-ID is preserved)
         welcome = SSEEvent(
             data={
                 "message": "Connected",
                 "connection_id": connection.connection_id,
             },
             event="connect",
-            id=connection.connection_id,
         )
         await connection.send(welcome, record=False)
 
