@@ -36,8 +36,11 @@ class ECDSA(IElliptic):
 
     @staticmethod
     def get_private_key_pem(private_key: ec.EllipticCurvePrivateKey, passphrase: bytes | None = None) -> bytes:
+        """Serialize ``private_key`` as PKCS8 PEM, encrypting unless ``passphrase`` is ``None``."""
         encryption_alg: KeySerializationEncryption
-        if passphrase:
+        if passphrase is not None:
+            if not isinstance(passphrase, bytes) or len(passphrase) == 0:
+                raise ValueError("passphrase must be non-empty bytes; pass None explicitly for unencrypted PEM")
             encryption_alg = serialization.BestAvailableEncryption(passphrase)
         else:
             encryption_alg = serialization.NoEncryption()

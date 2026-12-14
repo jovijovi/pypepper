@@ -4,6 +4,7 @@ from cryptography.hazmat.primitives import serialization
 from pypepper.common.security.crypto.elliptic.algorithm import (
     HashAlgorithmName,
     get_hash_algorithm,
+    hash_algorithms,
 )
 from pypepper.common.security.crypto.elliptic.ecdsa import ecdsa
 from pypepper.exceptions import InternalException
@@ -55,6 +56,34 @@ def test_ecdsa_rejects_weak_hash(alg: str):
 def test_hash_algorithm_name_weak_attrs_removed(name: str):
     with pytest.raises(AttributeError):
         getattr(HashAlgorithmName, name)
+
+
+def test_get_private_key_pem_encryption_handling():
+    key = ecdsa.new_key_pair()
+
+    unencrypted_pem = ecdsa.get_private_key_pem(key, passphrase=None)
+    assert b"BEGIN PRIVATE KEY" in unencrypted_pem
+    sig1 = ecdsa.sign(data, unencrypted_pem, HashAlgorithmName.SHA256)
+    assert ecdsa.verify(data, ecdsa.get_public_key_pem(key), sig1, HashAlgorithmName.SHA256) is True
+
+    encrypted_pem = ecdsa.get_private_key_pem(key, passphrase=b"secret-pass")
+    assert b"BEGIN ENCRYPTED PRIVATE KEY" in encrypted_pem
+    sig2 = ecdsa.sign(data, encrypted_pem, HashAlgorithmName.SHA256, b"secret-pass")
+    assert ecdsa.verify(data, ecdsa.get_public_key_pem(key), sig2, HashAlgorithmName.SHA256) is True
+
+    with pytest.raises(ValueError, match="non-empty bytes"):
+        ecdsa.get_private_key_pem(key, passphrase=b"")
+
+    with pytest.raises(ValueError, match="non-empty bytes"):
+        ecdsa.get_private_key_pem(key, passphrase="bad-type")  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="non-empty bytes"):
+        ecdsa.get_private_key_pem(key, passphrase=bytearray(b"secret"))  # type: ignore[arg-type]
+
+
+def test_hash_algorithms_mapping_is_immutable():
+    with pytest.raises(TypeError):
+        hash_algorithms["md5"] = object()  # type: ignore[index,assignment]
 
 
 if __name__ == "__main__":
