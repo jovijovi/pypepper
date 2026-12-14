@@ -1,3 +1,6 @@
+from collections.abc import Mapping
+from types import MappingProxyType
+
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.hashes import HashAlgorithm
 
@@ -16,12 +19,14 @@ class HashAlgorithmName:
     SHA512 = "sha512"
 
 
-hash_algorithms = {
-    HashAlgorithmName.SHA224: hashes.SHA224(),
-    HashAlgorithmName.SHA256: hashes.SHA256(),
-    HashAlgorithmName.SHA384: hashes.SHA384(),
-    HashAlgorithmName.SHA512: hashes.SHA512(),
-}
+hash_algorithms: Mapping[str, HashAlgorithm] = MappingProxyType(
+    {
+        HashAlgorithmName.SHA224: hashes.SHA224(),
+        HashAlgorithmName.SHA256: hashes.SHA256(),
+        HashAlgorithmName.SHA384: hashes.SHA384(),
+        HashAlgorithmName.SHA512: hashes.SHA512(),
+    }
+)
 
 
 def get_hash_algorithm(alg_: str) -> HashAlgorithm:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import threading
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Protocol
@@ -44,10 +45,34 @@ class _NoOpSpan:
     def set_attribute(self, key: str, value: Any) -> None:
         return None
 
+    def set_attributes(self, attributes: Any) -> None:
+        return None
+
     def set_status(self, status: Any, description: str | None = None) -> None:
         return None
 
-    def record_exception(self, exception: BaseException, **kwargs: Any) -> None:
+    def record_exception(self, exception: BaseException, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def add_event(self, name: str, attributes: Any = None, timestamp: int | None = None) -> None:
+        return None
+
+    def add_link(self, context: Any, attributes: Any = None) -> None:
+        return None
+
+    def update_name(self, name: str) -> None:
+        return None
+
+    def is_recording(self) -> bool:
+        return False
+
+    def end(self, end_time: int | None = None) -> None:
+        return None
+
+    def __enter__(self) -> _NoOpSpan:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
         return None
 
 
@@ -58,9 +83,13 @@ class _NoOpTracer:
     def start_as_current_span(self, name: str, *args: Any, **kwargs: Any) -> Iterator[_NoOpSpan]:
         yield _NoOpSpan()
 
+    def start_span(self, name: str, *args: Any, **kwargs: Any) -> _NoOpSpan:
+        return _NoOpSpan()
+
 
 _NOOP_TRACER: TracerLike = _NoOpTracer()
 
+_setup_lock = threading.RLock()
 _provider: TracerProvider | None = None
 _atexit_registered = False
 _record_query = False
@@ -89,20 +118,35 @@ def _allow_tracer_provider_override() -> None:
     _otel_trace._TRACER_PROVIDER = None
 
 
-def shutdown() -> None:
-    """Flush and shut down the configured TracerProvider, if any."""
-    global _provider, _record_query
-    if not _HAS_OTEL:
-        _provider = None
-        _record_query = False
-        return
-    if _provider is not None:
-        _provider.force_flush()
-        _provider.shutdown()
-        _provider = None
-    _record_query = False
+def _install_provider(provider: TracerProvider) -> None:
+    """Install ``provider`` as the active global TracerProvider (caller holds _setup_lock)."""
+    global _provider
     _allow_tracer_provider_override()
-    _otel_trace.set_tracer_provider(_otel_trace.NoOpTracerProvider())
+    _otel_trace.set_tracer_provider(provider)
+    _provider = provider
+
+
+def shutdown() -> None:
+    """Flush and shut down the PyPepper-configured TracerProvider, if any."""
+    global _provider, _record_query
+    with _setup_lock:
+        _record_query = False
+        if not _HAS_OTEL:
+            _provider = None
+            return
+        if _provider is None:
+            # Preserve any host-application TracerProvider when PyPepper did not install one.
+            return
+        provider = _provider
+        _provider = None
+        try:
+            try:
+                provider.force_flush()
+            finally:
+                provider.shutdown()
+        finally:
+            _allow_tracer_provider_override()
+            _otel_trace.set_tracer_provider(_otel_trace.NoOpTracerProvider())
 
 
 def setup_from_config(yml_config: Any | None = None) -> None:
@@ -123,71 +167,78 @@ def setup_from_config(yml_config: Any | None = None) -> None:
     """
     global _provider, _atexit_registered, _record_query
 
-    shutdown()
+    with _setup_lock:
+        shutdown()
 
-    if yml_config is None or not hasattr(yml_config, "tracing"):
-        return
+        if yml_config is None or not hasattr(yml_config, "tracing"):
+            return
 
-    tracing_cfg = yml_config.tracing
-    if tracing_cfg is None:
-        return
+        tracing_cfg = yml_config.tracing
+        if tracing_cfg is None:
+            return
 
-    enabled = bool(getattr(tracing_cfg, "enabled", False))
-    if not enabled:
-        return
+        enabled = bool(getattr(tracing_cfg, "enabled", False))
+        if not enabled:
+            return
 
-    service_name = getattr(tracing_cfg, "serviceName", None)
-    if not service_name and hasattr(yml_config, "serviceInfo"):
-        service_name = getattr(yml_config.serviceInfo, "serviceName", None)
-    if not service_name:
-        service_name = "pypepper"
+        service_name = getattr(tracing_cfg, "serviceName", None)
+        if not service_name and hasattr(yml_config, "serviceInfo"):
+            service_name = getattr(yml_config.serviceInfo, "serviceName", None)
+        if not service_name:
+            service_name = "pypepper"
 
-    console = bool(getattr(tracing_cfg, "console", False))
-    otlp_cfg = getattr(tracing_cfg, "otlp", None)
-    otlp_enabled = bool(getattr(otlp_cfg, "enabled", False)) if otlp_cfg is not None else False
-    otlp_endpoint = (getattr(otlp_cfg, "endpoint", None) if otlp_cfg is not None else None) or "http://127.0.0.1:4318"
-    batch_raw = getattr(otlp_cfg, "batch", None) if otlp_cfg is not None else None
-    otlp_batch = True if batch_raw is None else bool(batch_raw)
+        console = bool(getattr(tracing_cfg, "console", False))
+        otlp_cfg = getattr(tracing_cfg, "otlp", None)
+        otlp_enabled = bool(getattr(otlp_cfg, "enabled", False)) if otlp_cfg is not None else False
+        otlp_endpoint = (
+            getattr(otlp_cfg, "endpoint", None) if otlp_cfg is not None else None
+        ) or "http://127.0.0.1:4318"
+        batch_raw = getattr(otlp_cfg, "batch", None) if otlp_cfg is not None else None
+        otlp_batch = True if batch_raw is None else bool(batch_raw)
 
-    if not console and not otlp_enabled:
-        return
+        if not console and not otlp_enabled:
+            return
 
-    if not _HAS_OTEL:
-        raise missing_extra_error("OpenTelemetry tracing", "tracing")
+        if not _HAS_OTEL:
+            raise missing_extra_error("OpenTelemetry tracing", "tracing")
 
-    _record_query = bool(getattr(tracing_cfg, "recordQuery", False))
+        resource = Resource.create({"service.name": service_name})
+        provider = _TracerProvider(resource=resource)
+        try:
+            if console:
+                # Simple processor so spans appear promptly in the terminal during local demos.
+                provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
 
-    resource = Resource.create({"service.name": service_name})
-    provider = _TracerProvider(resource=resource)
+            if otlp_enabled:
+                otlp_exporter_cls = load_optional_module(
+                    "opentelemetry.exporter.otlp.proto.http.trace_exporter",
+                    "tracing",
+                    feature="OpenTelemetry OTLP export",
+                    attr="OTLPSpanExporter",
+                )
 
-    if console:
-        # Simple processor so spans appear promptly in the terminal during local demos.
-        provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
+                endpoint = str(otlp_endpoint).rstrip("/")
+                if not endpoint.endswith("/v1/traces"):
+                    endpoint = f"{endpoint}/v1/traces"
+                exporter = otlp_exporter_cls(endpoint=endpoint)
+                if otlp_batch:
+                    provider.add_span_processor(BatchSpanProcessor(exporter))
+                else:
+                    provider.add_span_processor(SimpleSpanProcessor(exporter))
+        except BaseException:
+            provider.shutdown()
+            raise
 
-    if otlp_enabled:
-        otlp_exporter_cls = load_optional_module(
-            "opentelemetry.exporter.otlp.proto.http.trace_exporter",
-            "tracing",
-            feature="OpenTelemetry OTLP export",
-            attr="OTLPSpanExporter",
-        )
+        _record_query = bool(getattr(tracing_cfg, "recordQuery", False))
+        _install_provider(provider)
 
-        endpoint = str(otlp_endpoint).rstrip("/")
-        if not endpoint.endswith("/v1/traces"):
-            endpoint = f"{endpoint}/v1/traces"
-        exporter = otlp_exporter_cls(endpoint=endpoint)
-        if otlp_batch:
-            provider.add_span_processor(BatchSpanProcessor(exporter))
-        else:
-            provider.add_span_processor(SimpleSpanProcessor(exporter))
+        if not _atexit_registered:
+            atexit.register(shutdown)
+            _atexit_registered = True
 
-    _allow_tracer_provider_override()
-    _otel_trace.set_tracer_provider(provider)
-    _provider = provider
+        from pypepper.common.system import _prioritize_shutdown_atexit
 
-    if not _atexit_registered:
-        atexit.register(shutdown)
-        _atexit_registered = True
+        _prioritize_shutdown_atexit()
 
 
 def setup_for_tests(exporter: Any, service_name: str = "pypepper-test") -> TracerProvider:
@@ -196,14 +247,12 @@ def setup_for_tests(exporter: Any, service_name: str = "pypepper-test") -> Trace
 
     Uses SimpleSpanProcessor so spans are available immediately after the request.
     """
-    global _provider
-    if not _HAS_OTEL:
-        raise missing_extra_error("OpenTelemetry tracing", "tracing")
-    shutdown()
-    resource = Resource.create({"service.name": service_name})
-    provider = _TracerProvider(resource=resource)
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    _allow_tracer_provider_override()
-    _otel_trace.set_tracer_provider(provider)
-    _provider = provider
-    return provider
+    with _setup_lock:
+        if not _HAS_OTEL:
+            raise missing_extra_error("OpenTelemetry tracing", "tracing")
+        shutdown()
+        resource = Resource.create({"service.name": service_name})
+        provider = _TracerProvider(resource=resource)
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        _install_provider(provider)
+        return provider

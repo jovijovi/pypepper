@@ -2,15 +2,18 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from pypepper.common.tracing import setup_for_tests, setup_from_config, shutdown
+from pypepper.common.tracing import setup as tracing_setup
+from pypepper.common.tracing import setup_for_tests, setup_from_config, should_record_query, shutdown
 
 
 def test_setup_from_config_missing_section_disables():
     setup_from_config(SimpleNamespace())
-    assert isinstance(trace.get_tracer_provider(), trace.NoOpTracerProvider)
+    assert isinstance(trace.get_tracer_provider(), (trace.NoOpTracerProvider, trace.ProxyTracerProvider))
     shutdown()
 
 
@@ -25,8 +28,157 @@ def test_setup_from_config_enabled_false():
             )
         )
     )
-    assert isinstance(trace.get_tracer_provider(), trace.NoOpTracerProvider)
+    assert isinstance(trace.get_tracer_provider(), (trace.NoOpTracerProvider, trace.ProxyTracerProvider))
     shutdown()
+
+
+def test_disabled_setup_and_shutdown_preserve_host_tracer_provider():
+    host_provider = TracerProvider()
+    tracing_setup._allow_tracer_provider_override()
+    trace.set_tracer_provider(host_provider)
+    try:
+        setup_from_config(SimpleNamespace())
+        assert trace.get_tracer_provider() is host_provider
+
+        setup_from_config(
+            SimpleNamespace(
+                tracing=SimpleNamespace(
+                    enabled=False,
+                    serviceName="host-preserve",
+                    console=True,
+                    otlp=SimpleNamespace(enabled=False),
+                )
+            )
+        )
+        assert trace.get_tracer_provider() is host_provider
+
+        shutdown()
+        assert trace.get_tracer_provider() is host_provider
+    finally:
+        host_provider.shutdown()
+        tracing_setup._allow_tracer_provider_override()
+        trace.set_tracer_provider(trace.NoOpTracerProvider())
+
+
+def test_setup_enabled_then_disabled_shuts_down_pypepper_provider():
+    setup_from_config(
+        SimpleNamespace(
+            tracing=SimpleNamespace(
+                enabled=True,
+                serviceName="toggle-off",
+                console=True,
+                otlp=SimpleNamespace(enabled=False),
+            )
+        )
+    )
+    assert isinstance(trace.get_tracer_provider(), TracerProvider)
+
+    setup_from_config(SimpleNamespace(tracing=SimpleNamespace(enabled=False)))
+    assert isinstance(trace.get_tracer_provider(), trace.NoOpTracerProvider)
+
+
+def test_shutdown_resets_state_even_when_force_flush_raises():
+    class _FailingFlushProvider:
+        def __init__(self) -> None:
+            self.shutdown_called = False
+
+        def force_flush(self) -> None:
+            raise RuntimeError("flush-boom")
+
+        def shutdown(self) -> None:
+            self.shutdown_called = True
+
+    fake_provider = _FailingFlushProvider()
+    tracing_setup._provider = fake_provider  # type: ignore[assignment]
+    tracing_setup._record_query = True
+
+    with pytest.raises(RuntimeError, match="flush-boom"):
+        shutdown()
+
+    assert fake_provider.shutdown_called is True
+    assert tracing_setup._provider is None
+    assert should_record_query() is False
+
+
+def test_setup_otlp_init_failure_cleans_up_partial_provider(monkeypatch):
+    shutdown_calls: list[TracerProvider] = []
+    orig_shutdown = TracerProvider.shutdown
+
+    def _spy_shutdown(self) -> None:
+        shutdown_calls.append(self)
+        orig_shutdown(self)
+
+    monkeypatch.setattr(TracerProvider, "shutdown", _spy_shutdown)
+    monkeypatch.setattr(
+        tracing_setup, "load_optional_module", lambda *args, **kwargs: (_ for _ in ()).throw(ImportError("no-otlp"))
+    )
+
+    with pytest.raises(ImportError, match="no-otlp"):
+        setup_from_config(
+            SimpleNamespace(
+                tracing=SimpleNamespace(
+                    enabled=True,
+                    serviceName="partial-fail",
+                    console=True,
+                    recordQuery=True,
+                    otlp=SimpleNamespace(enabled=True, endpoint="http://127.0.0.1:4318"),
+                )
+            )
+        )
+
+    assert len(shutdown_calls) == 1
+    assert tracing_setup._provider is None
+    assert should_record_query() is False
+
+
+def test_setup_and_shutdown_are_thread_safe():
+    import threading
+
+    cfg = SimpleNamespace(
+        tracing=SimpleNamespace(
+            enabled=True,
+            serviceName="concurrent-tracing",
+            console=True,
+            otlp=SimpleNamespace(enabled=False),
+        )
+    )
+    errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            for _ in range(5):
+                setup_from_config(cfg)
+                shutdown()
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert errors == []
+    assert tracing_setup._provider is None
+
+
+def test_noop_tracer_and_span_complete_interface():
+    tracer = tracing_setup._NoOpTracer()
+    direct_span = tracer.start_span("direct", kind="internal")
+    with direct_span as sp:
+        assert sp.is_recording() is False
+        sp.set_attribute("k", "v")
+        sp.set_attributes({"a": 1, "b": 2})
+        sp.add_event("evt", {"n": 1}, timestamp=123)
+        sp.add_link(object(), {"l": True})
+        sp.update_name("renamed")
+        sp.set_status("ok", "detail")
+        sp.record_exception(RuntimeError("x"), {"attr": "val"}, escaped=False)
+        sp.end()
+
+    with tracer.start_as_current_span("ctx") as ctx_span:
+        assert ctx_span.is_recording() is False
+        ctx_span.record_exception(ValueError("y"), {"k": 1})
 
 
 def test_setup_for_tests_exports_spans():
@@ -60,8 +212,6 @@ def test_setup_otlp_configures_provider_without_network():
 
 
 def test_setup_enabled_without_exporters_is_noop():
-    from pypepper.common.tracing import should_record_query
-
     setup_from_config(
         SimpleNamespace(
             tracing=SimpleNamespace(
@@ -73,7 +223,7 @@ def test_setup_enabled_without_exporters_is_noop():
             )
         )
     )
-    assert isinstance(trace.get_tracer_provider(), trace.NoOpTracerProvider)
+    assert isinstance(trace.get_tracer_provider(), (trace.NoOpTracerProvider, trace.ProxyTracerProvider))
     assert should_record_query() is False
     shutdown()
 
@@ -109,14 +259,12 @@ def test_setup_service_name_fallback_and_default():
 
 def test_setup_tracing_cfg_none():
     setup_from_config(SimpleNamespace(tracing=None))
-    assert isinstance(trace.get_tracer_provider(), trace.NoOpTracerProvider)
+    assert isinstance(trace.get_tracer_provider(), (trace.NoOpTracerProvider, trace.ProxyTracerProvider))
     shutdown()
 
 
 def test_setup_otlp_defaults_to_batch_processor_and_supports_simple_override():
     from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
-
-    from pypepper.common.tracing import should_record_query
 
     setup_from_config(
         SimpleNamespace(
