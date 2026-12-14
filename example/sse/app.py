@@ -19,9 +19,10 @@ Then connect with:
 """
 
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.sse import EventSourceResponse
 
 from pypepper.common import system
 from pypepper.common.config import config
@@ -29,12 +30,21 @@ from pypepper.common.log import log
 from pypepper.logo import logo
 from pypepper.network.http.sse.connection import connection_manager
 from pypepper.network.http.sse.handlers import CounterSSEHandler, EchoSSEHandler
-from pypepper.network.http.sse.interfaces import ISSEConnection, ISSEHandler
+from pypepper.network.http.sse.interfaces import ISSEConnection, ISSEEvent, ISSEHandler
 from pypepper.network.http.sse.security import require_sse_api_key
-from pypepper.network.http.sse.stream import sse_stream
+from pypepper.network.http.sse.stream import sse_response
 from pypepper.scheduler.store import setup_from_config as setup_job_store_from_config
 
-app = FastAPI(title="PyPepper SSE Example")
+
+@asynccontextmanager
+async def _lifespan(_application: FastAPI) -> AsyncIterator[None]:
+    try:
+        yield
+    finally:
+        await connection_manager.disconnect_all()
+
+
+app = FastAPI(title="PyPepper SSE Example", lifespan=_lifespan)
 
 
 # Custom SSE Handler: Clock
@@ -49,7 +59,6 @@ class ClockSSEHandler(ISSEHandler):
             SSEEvent(
                 data={"message": "Clock started", "connection_id": connection.connection_id},
                 event="connect",
-                id=connection.connection_id,
             ),
             record=False,
         )
@@ -58,7 +67,7 @@ class ClockSSEHandler(ISSEHandler):
         """Log disconnect"""
         log.info(f"Clock disconnected: {connection.connection_id}")
 
-    async def generate_events(self, connection: ISSEConnection):
+    async def generate_events(self, connection: ISSEConnection) -> AsyncIterator[ISSEEvent]:
         """Generate time events"""
         import asyncio
         from datetime import datetime
@@ -93,7 +102,7 @@ async def sse_echo(request: Request):
         messages=["Hello", "World", "from", "PyPepper", "SSE!"],
         interval=1.0,
     )
-    return EventSourceResponse(sse_stream(request, handler))
+    return await sse_response(request, handler)
 
 
 @app.get("/sse/counter")
@@ -106,7 +115,7 @@ async def sse_counter(request: Request):
         curl -N -H "X-API-Key: $PYPEPPER_SSE_API_KEY" http://localhost:55550/sse/counter
     """
     handler = CounterSSEHandler(start=0, end=100, interval=1.0)
-    return EventSourceResponse(sse_stream(request, handler))
+    return await sse_response(request, handler)
 
 
 @app.get("/sse/clock")
@@ -119,7 +128,7 @@ async def sse_clock(request: Request):
         curl -N -H "X-API-Key: $PYPEPPER_SSE_API_KEY" http://localhost:55550/sse/clock
     """
     handler = ClockSSEHandler()
-    return EventSourceResponse(sse_stream(request, handler))
+    return await sse_response(request, handler)
 
 
 # Utility Endpoints
@@ -208,7 +217,7 @@ def main():
     log.info(f'  curl -N -H "X-API-Key: $PYPEPPER_SSE_API_KEY" http://localhost:{port}/sse/echo')
 
     # Run server
-    uvicorn.run(app, host="0.0.0.0", port=port, timeout_keep_alive=30)
+    uvicorn.run(app, host="0.0.0.0", port=port, timeout_keep_alive=30, timeout_graceful_shutdown=10)
 
 
 if __name__ == "__main__":

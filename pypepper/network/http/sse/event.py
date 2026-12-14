@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from fastapi.sse import ServerSentEvent
@@ -13,6 +14,19 @@ def validate_sse_single_line(field_name: str, value: str) -> None:
     """Reject CR/LF in single-line SSE header fields to prevent frame injection."""
     if "\n" in value or "\r" in value:
         raise ValueError(f"SSE field {field_name!r} must not contain CR or LF characters")
+
+
+def validate_sse_id(value: str) -> None:
+    """Reject CR/LF and NUL in SSE ``id`` fields per the HTML SSE specification."""
+    validate_sse_single_line("id", value)
+    if "\x00" in value:
+        raise ValueError("SSE field 'id' must not contain NUL characters")
+
+
+def validate_sse_retry(value: Any) -> None:
+    """Validate optional SSE ``retry`` field as a non-negative integer."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("SSE field 'retry' must be a non-negative int")
 
 
 class SSEEvent(ISSEEvent):
@@ -43,9 +57,18 @@ class SSEEvent(ISSEEvent):
         if event is not None:
             validate_sse_single_line("event", event)
         if id is not None:
-            validate_sse_single_line("id", id)
+            validate_sse_id(id)
         if comment is not None:
             validate_sse_single_line("comment", comment)
+        if data is not None and raw_data is not None:
+            raise ValueError("Cannot set both 'data' and 'raw_data' on the same SSEEvent")
+        if raw_data is not None and not isinstance(raw_data, str):
+            raise TypeError("SSE field 'raw_data' must be a str")
+        if retry is not None:
+            validate_sse_retry(retry)
+        if data is not None:
+            # Fail eagerly at event construction instead of breaking mid-stream during broadcast.
+            json.dumps(data, ensure_ascii=False)
 
         self.data = data
         self.raw_data = raw_data

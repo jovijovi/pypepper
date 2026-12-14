@@ -1,6 +1,8 @@
 # Network settings
 network:
   ip: 0.0.0.0
+  gracefulShutdownTimeoutSeconds: 10
+  # forwardedAllowIps: "127.0.0.1"
   httpServer:
     enable: true
     port: 55550

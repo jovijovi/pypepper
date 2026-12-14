@@ -4,11 +4,15 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.sse import EventSourceResponse, ServerSentEvent
+from fastapi.testclient import TestClient
+from starlette.requests import ClientDisconnect
 
 from pypepper.network.http.sse.event import SSEEvent
 from pypepper.network.http.sse.handlers import BaseSSEHandler
 from pypepper.network.http.sse.interfaces import ISSEConnection, ISSEHandler
-from pypepper.network.http.sse.stream import _serialize_sse_event, sse_stream
+from pypepper.network.http.sse.stream import _serialize_sse_event, sse_response, sse_stream
 
 
 class _MockRequest:
@@ -128,8 +132,6 @@ def test_serialize_sse_event_empty_raw_data_emits_data_line():
     ],
 )
 def test_serialize_sse_event_rejects_crlf_injection(field, bad_value):
-    from fastapi.sse import ServerSentEvent
-
     with pytest.raises(ValueError, match="must not contain CR or LF"):
         SSEEvent(**{field: bad_value})
 
@@ -254,7 +256,245 @@ async def test_base_handler_on_connect_welcome_not_recorded_in_replay_scope():
     req = _MockRequest(disconnect_after=1)
     stream = sse_stream(req, BaseSSEHandler(), connection_id="welcome-conn", replay_scope="orders")
     chunks = [chunk async for chunk in stream]
-    assert any("event: connect" in chunk for chunk in chunks)
+    connect_chunks = [chunk for chunk in chunks if "event: connect" in chunk]
+    assert connect_chunks
+    # Welcome event must omit SSE id so browser Last-Event-ID is never overwritten.
+    assert not any(line.startswith("id:") for chunk in connect_chunks for line in chunk.splitlines())
     # The private welcome event must not pollute the scoped replay ring.
     assert connection_manager.events_after("welcome-conn", scope="orders") == []
     assert "orders" not in connection_manager._event_logs
+
+
+def test_serialize_sse_event_raw_data_preserves_trailing_newline_and_unicode_separators():
+    trailing = _serialize_sse_event(SSEEvent(raw_data="line1\n").to_server_sent_event())
+    assert trailing == "data: line1\ndata: \n\n"
+
+    crlf = _serialize_sse_event(SSEEvent(raw_data="a\r\nb\r").to_server_sent_event())
+    assert crlf == "data: a\ndata: b\ndata: \n\n"
+
+    unicode_sep = _serialize_sse_event(SSEEvent(raw_data="a\u2028b\x0cc").to_server_sent_event())
+    assert unicode_sep == "data: a\u2028b\x0cc\n\n"
+
+    with pytest.raises(ValueError, match="NUL"):
+        _serialize_sse_event(ServerSentEvent.model_construct(id="bad\x00id"))
+    with pytest.raises(ValueError, match="non-negative int"):
+        _serialize_sse_event(ServerSentEvent.model_construct(retry=-5))
+
+
+@pytest.mark.asyncio
+async def test_asgi_23_disconnect_shields_async_cleanup_hooks():
+    from pypepper.network.http.sse.connection import connection_manager
+
+    cleanup_steps: list[str] = []
+    started = asyncio.Event()
+
+    class _AsyncCleanupHandler(ISSEHandler):
+        async def on_connect(self, connection: ISSEConnection) -> None:
+            await connection.send(SSEEvent(data={"ok": 1}, event="hello"), record=False)
+
+        async def on_disconnect(self, connection: ISSEConnection) -> None:
+            await asyncio.sleep(0.02)
+            cleanup_steps.append("on_disconnect")
+
+        async def generate_events(self, connection: ISSEConnection):
+            try:
+                started.set()
+                while True:
+                    await asyncio.sleep(5)
+                    yield SSEEvent(data={"n": 1})
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.01)
+                cleanup_steps.append("gen_cancelled")
+                raise
+
+    req = _MockRequest(disconnect_after=100)
+    resp = EventSourceResponse(sse_stream(req, _AsyncCleanupHandler(), connection_id="asgi23-conn"))
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "method": "GET", "path": "/sse"}
+    sent: list[dict] = []
+
+    async def receive():
+        await started.wait()
+        await asyncio.sleep(0.02)
+        return {"type": "http.disconnect"}
+
+    async def send(msg: dict) -> None:
+        sent.append(msg)
+
+    await resp(scope, receive, send)
+    assert cleanup_steps == ["gen_cancelled", "on_disconnect"]
+    assert connection_manager.get_connection("asgi23-conn") is None
+    assert any(m.get("type") == "http.response.start" and m.get("status") == 200 for m in sent)
+
+
+def test_sse_response_headers_and_preheader_capacity_errors():
+    from pypepper.network.http.sse.connection import connection_manager
+
+    orig_total = connection_manager.MAX_CONNECTIONS
+    orig_ip = connection_manager.MAX_CONNECTIONS_PER_IP
+    try:
+        connection_manager.MAX_CONNECTIONS = 1
+        connection_manager.MAX_CONNECTIONS_PER_IP = 5
+
+        class _FiniteHandler(BaseSSEHandler):
+            async def generate_events(self, connection: ISSEConnection):
+                yield SSEEvent(data={"n": 1}, event="tick", id="t1")
+                while not connection._queue.empty():  # type: ignore[attr-defined]
+                    await asyncio.sleep(0.005)
+                await connection.disconnect()
+
+        app = FastAPI()
+
+        @app.get("/sse/events")
+        async def events(request: Request):
+            return await sse_response(request, _FiniteHandler())
+
+        @app.get("/sse/custom")
+        async def custom_headers(request: Request):
+            return await sse_response(
+                request,
+                _FiniteHandler(),
+                headers={"cache-control": "no-store", "X-Custom": "yes"},
+            )
+
+        client = TestClient(app)
+        resp = client.get("/sse/events")
+        assert resp.status_code == 200
+        assert resp.headers.get("Cache-Control") == "no-cache"
+        assert resp.headers.get("X-Accel-Buffering") == "no"
+        assert "event: connect" in resp.text
+        assert "event: tick" in resp.text
+
+        resp_custom = client.get("/sse/custom")
+        assert resp_custom.status_code == 200
+        assert resp_custom.headers.get_list("cache-control") == ["no-store"]
+        assert resp_custom.headers.get("X-Accel-Buffering") == "no"
+        assert resp_custom.headers.get("X-Custom") == "yes"
+
+        # Pre-header rejection checks (503 global cap and 429 per-IP cap).
+        asyncio.run(connection_manager.connect(connection_id="occupy-1", client_ip="9.9.9.9"))
+        assert client.get("/sse/events").status_code == 503
+
+        connection_manager.MAX_CONNECTIONS = 5
+        connection_manager.MAX_CONNECTIONS_PER_IP = 1
+        asyncio.run(connection_manager.connect(connection_id="occupy-ip", client_ip="testclient"))
+        assert client.get("/sse/events").status_code == 429
+    finally:
+        connection_manager.MAX_CONNECTIONS = orig_total
+        connection_manager.MAX_CONNECTIONS_PER_IP = orig_ip
+        asyncio.run(connection_manager.disconnect_all())
+
+
+@pytest.mark.asyncio
+async def test_sse_response_early_send_abort_cleans_up_connection_slot():
+    from pypepper.network.http.sse.connection import connection_manager
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "method": "GET",
+        "path": "/sse/abort",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "state": {},
+    }
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    req = Request(scope, receive)
+    resp = await sse_response(req, BaseSSEHandler(), connection_id="abort-before-start")
+    assert connection_manager.get_connection("abort-before-start") is not None
+
+    async def failing_send(_msg):
+        raise OSError("client gone before headers")
+
+    with pytest.raises(ClientDisconnect):
+        await resp(scope, receive, failing_send)
+
+    assert connection_manager.get_connection("abort-before-start") is None
+
+
+@pytest.mark.asyncio
+async def test_sse_response_asgi_23_disconnect_while_blocked_in_send_runs_cleanup():
+    from pypepper.network.http.sse.connection import connection_manager
+
+    cleanup_steps: list[str] = []
+    in_send = asyncio.Event()
+    never = asyncio.Event()
+
+    class _BlockedSendHandler(ISSEHandler):
+        async def on_connect(self, connection: ISSEConnection) -> None:
+            await connection.send(SSEEvent(data={"ok": 1}, event="hello"), record=False)
+
+        async def on_disconnect(self, connection: ISSEConnection) -> None:
+            await asyncio.sleep(0.01)
+            cleanup_steps.append("on_disconnect")
+
+        async def generate_events(self, connection: ISSEConnection):
+            try:
+                while True:
+                    await asyncio.sleep(5)
+                    yield SSEEvent(data={"n": 1})
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.01)
+                cleanup_steps.append("gen_cancelled")
+                raise
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "method": "GET",
+        "path": "/sse/blocked-send",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "state": {},
+    }
+
+    async def receive():
+        await in_send.wait()
+        await asyncio.sleep(0.01)
+        return {"type": "http.disconnect"}
+
+    async def blocking_send(msg: dict) -> None:
+        if msg.get("type") == "http.response.body":
+            in_send.set()
+            await never.wait()
+
+    req = Request(scope, receive)
+    resp = await sse_response(req, _BlockedSendHandler(), connection_id="blocked-send-conn")
+    await resp(scope, receive, blocking_send)
+
+    assert cleanup_steps == ["gen_cancelled", "on_disconnect"]
+    assert connection_manager.get_connection("blocked-send-conn") is None
+
+
+@pytest.mark.asyncio
+async def test_sse_stream_logs_warning_when_generator_cancellation_times_out(monkeypatch):
+    from pypepper.common.log import log
+    from pypepper.network.http.sse import stream as stream_mod
+
+    monkeypatch.setattr(stream_mod, "_DISCONNECT_CLEANUP_TIMEOUT", 0.02)
+    warns: list[str] = []
+    monkeypatch.setattr(log, "warn", lambda msg, *a: warns.append(str(msg)))
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class _StubbornGeneratorHandler(BaseSSEHandler):
+        async def generate_events(self, connection: ISSEConnection):
+            try:
+                started.set()
+                await asyncio.sleep(5)
+                yield SSEEvent(data={"never": True})
+            except asyncio.CancelledError:
+                await release.wait()
+                raise
+
+    req = _MockRequest(disconnect_after=100)
+    stream = sse_stream(req, _StubbornGeneratorHandler(), connection_id="timeout-cancel-conn")
+    assert "event: connect" in await asyncio.wait_for(anext(stream), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await stream.aclose()
+    release.set()
+    await asyncio.sleep(0)
+    assert any("Timed out cancelling SSE generator task" in w for w in warns)

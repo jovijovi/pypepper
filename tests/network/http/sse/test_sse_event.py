@@ -92,5 +92,30 @@ def test_sse_event_with_all_fields():
     assert server_sent_event.comment == 'test comment'
 
 
+def test_sse_event_eager_validation():
+    with pytest.raises(ValueError, match="NUL"):
+        SSEEvent(id="evt\x00bad")
+
+    with pytest.raises(ValueError, match="both 'data' and 'raw_data'"):
+        SSEEvent(data={"a": 1}, raw_data="raw")
+
+    with pytest.raises(TypeError, match="must be a str"):
+        SSEEvent(raw_data=123)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="non-negative int"):
+        SSEEvent(retry=-1)
+
+    with pytest.raises(ValueError, match="non-negative int"):
+        SSEEvent(retry=True)
+
+    with pytest.raises(TypeError):
+        SSEEvent(data=object())
+
+    # Falsy JSON-serializable values remain valid.
+    assert SSEEvent(data=False).data is False
+    assert SSEEvent(data=0).data == 0
+    assert SSEEvent(data="").data == ""
+
+
 if __name__ == '__main__':
     pytest.main()
