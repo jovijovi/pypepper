@@ -573,3 +573,177 @@ def test_job_save_skips_post_update_get_once_persisted_and_from_record_sets_pers
     assert rehydrated.save() is True
     assert store.get_calls == get_before
     assert rehydrated.version == 3
+
+
+def test_cancel_refreshes_stale_occ_version_and_raises_on_terminal_conflict():
+    from pypepper.scheduler.store import get_job_store
+
+    prev_store = get_job_store()
+    store = InMemoryJobStore()
+    set_job_store(store)
+    try:
+        job = Job(category="cancel-occ", channel_id="cancel-occ")
+        job.apply_event(events.INIT)
+        job.apply_event(events.SCHEDULE)
+        assert job.save() is True
+        # Store moves to InProgress (version=2) behind the caller's stale version=1 handle.
+        cur = store.get(job.id)
+        assert cur is not None
+        assert store.put(
+            JobRecord(
+                id=cur.id,
+                category=cur.category,
+                channel_id=cur.channel_id,
+                status=Status.IN_PROGRESS.value,
+                created=cur.created,
+                updated="2026-01-01T00:00:05Z",
+                workflow_count=0,
+                version=cur.version,
+            )
+        )
+        assert job.version == 1
+
+        job.cancel()
+        durable = store.get(job.id)
+        assert durable is not None
+        assert durable.status == Status.CANCELLED.value
+        assert durable.version == 3
+        assert job.version == 3
+
+        # Terminal conflict in durable store (Completed) must raise rather than silently returning.
+        job2 = Job(category="cancel-conflict", channel_id="cancel-conflict")
+        job2.apply_event(events.INIT)
+        job2.apply_event(events.SCHEDULE)
+        assert job2.save() is True
+        cur2 = store.get(job2.id)
+        assert cur2 is not None
+        assert store.put(
+            JobRecord(
+                id=cur2.id,
+                category=cur2.category,
+                channel_id=cur2.channel_id,
+                status=Status.COMPLETED.value,
+                created=cur2.created,
+                updated="2026-01-01T00:00:06Z",
+                workflow_count=0,
+                version=cur2.version,
+            )
+        )
+        prev_ver = job2.version
+        prev_updated = job2.updated
+        with pytest.raises(RuntimeError, match="Cancelled persist skipped"):
+            job2.cancel()
+        assert job2.status == Status.CANCELLED.value
+        assert job2.version == prev_ver
+        assert job2.updated == prev_updated
+        durable2 = store.get(job2.id)
+        assert durable2 is not None
+        assert durable2.status == Status.COMPLETED.value
+
+        # Even when store has earlier InProgress with bumped version, if retry put fails, do not mutate version.
+        job3 = Job(category="cancel-occ-fail-retry", channel_id="cancel-occ-fail-retry")
+        job3.apply_event(events.INIT)
+        job3.apply_event(events.SCHEDULE)
+        assert job3.save() is True
+        cur3 = store.get(job3.id)
+        assert cur3 is not None
+        assert store.put(
+            JobRecord(
+                id=cur3.id,
+                category=cur3.category,
+                channel_id=cur3.channel_id,
+                status=Status.IN_PROGRESS.value,
+                created=cur3.created,
+                updated="2026-01-01T00:00:07Z",
+                workflow_count=0,
+                version=cur3.version,
+            )
+        )
+        orig_put = store.put
+        calls = {"n": 0}
+
+        def reject_all_puts(record):
+            calls["n"] += 1
+            return False
+
+        store.put = reject_all_puts  # type: ignore[method-assign]
+        try:
+            ver_before = job3.version
+            upd_before = job3.updated
+            with pytest.raises(RuntimeError, match="Cancelled persist skipped"):
+                job3.cancel()
+            assert calls["n"] == 2
+            assert job3.version == ver_before
+            assert job3.updated == upd_before
+        finally:
+            store.put = orig_put  # type: ignore[method-assign]
+    finally:
+        set_job_store(prev_store)
+
+
+@pytest.mark.asyncio
+async def test_worker_atomic_cancel_beats_complete_and_fail_restore():
+    from pypepper.scheduler.store import get_job_store
+    from pypepper.scheduler.worker import (
+        _force_failed_lifecycle,
+        _JobAlreadyCancelledError,
+        _transition_and_save_terminal,
+    )
+
+    prev_store = get_job_store()
+    store = InMemoryJobStore()
+    set_job_store(store)
+    try:
+        # 1. Cancel winning right before _transition_and_save_terminal(COMPLETE) does not crash.
+        job = Job(category="race-complete", channel_id="race-complete")
+        wf = Workflow()
+        wf.add_task(
+            Task(
+                channel_id="race-complete",
+                dag_id="d",
+                fingerprint="f",
+                name="t",
+                category="test",
+                description="",
+                tags=[],
+                executor=CallableExecutor(lambda t, c: job.cancel()),
+            )
+        )
+        job.workflows.append(wf)
+        job.apply_event(events.INIT)
+        job.apply_event(events.SCHEDULE)
+        assert job.save() is True
+        chan = Channel()
+        assert await chan.send(job) == "ok"
+        await Worker(chan).run_once()
+        assert job.status == Status.CANCELLED.value
+        durable = store.get(job.id)
+        assert durable is not None
+        assert durable.status == Status.CANCELLED.value
+
+        # Calling _transition_and_save_terminal directly on already Cancelled job returns False cleanly.
+        assert _transition_and_save_terminal(job, events.COMPLETE) is False
+
+        # 2. _force_failed_lifecycle and pre-RUN restore must never overwrite Cancelled.
+        job2 = Job(category="race-fail-restore", channel_id="race-fail-restore")
+        job2.apply_event(events.INIT)
+        job2.apply_event(events.SCHEDULE)
+        prev_state = job2._fsm.current()
+        assert job2.save() is True
+        job2.cancel()
+        with pytest.raises(_JobAlreadyCancelledError):
+            _force_failed_lifecycle(job2)
+        assert job2.status == Status.CANCELLED.value
+
+        # Simulate RUN persist fail where job was cancelled concurrently.
+        worker2 = Worker(Channel())
+        with pytest.raises(RuntimeError, match="run-persist-err"):
+            await worker2._fail_or_restore_after_run_persist(
+                job2,
+                prev_state,
+                Status.SCHEDULED.value,
+                RuntimeError("run-persist-err"),
+            )
+        assert job2.status == Status.CANCELLED.value
+    finally:
+        set_job_store(prev_store)

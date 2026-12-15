@@ -605,3 +605,268 @@ async def test_undeliverable_failed_persist_skip_still_raises_redelivery(monkeyp
     assert executed == []
     assert job._fsm.current() is not None
     assert job._fsm.current().value == Status.FAILED
+
+
+@pytest.mark.asyncio
+async def test_async_scheduled_success_rollback_and_post_enqueue_error(monkeypatch):
+    from pypepper.scheduler.job import ChannelStoppedError
+
+    prev_store = get_job_store()
+    set_job_store(InMemoryJobStore())
+    chan_ok_id = "async-sched-ok-test"
+    chan_stop_id = "async-sched-stop-test"
+    chan_save_err_id = "async-sched-save-err-test"
+    try:
+        ran: list[str] = []
+        wf = Workflow()
+        wf.add_task(
+            Task(
+                channel_id=chan_ok_id,
+                dag_id="d1",
+                fingerprint="f1",
+                name="t1",
+                category="test",
+                description="",
+                tags=[],
+                executor=CallableExecutor(lambda t, c: ran.append(t.name)),
+            )
+        )
+        job = Job(category="test", channel_id=chan_ok_id)
+        job.workflows.append(wf)
+
+        with pytest.raises(
+            RuntimeError, match=r"await job\.async_scheduled\(\).*await Channel\.send\(job\).*then job\.save\(\)"
+        ):
+            job.scheduled()
+        assert job.status == Status.UNKNOWN.value
+
+        await job.async_scheduled()
+        assert job.status == Status.SCHEDULED.value
+        saved = Job.get_saved(job.id)
+        assert saved is not None
+        assert saved.status == Status.SCHEDULED.value
+
+        chan_ok = manager.available(chan_ok_id)
+        chan_ok.request_stop()
+        await Worker(chan_ok).run_forever()
+        assert ran == ["t1"]
+        done = Job.get_saved(job.id)
+        assert done is not None
+        assert done.status == Status.COMPLETED.value
+
+        # Pre-enqueue rejection rolls back lifecycle with no store write.
+        chan_stop = manager.available(chan_stop_id)
+        chan_stop.request_stop()
+        rejected_job = Job(category="test", channel_id=chan_stop_id)
+        with pytest.raises(ChannelStoppedError):
+            await rejected_job.async_scheduled()
+        assert rejected_job.status == Status.UNKNOWN.value
+        assert Job.get_saved(rejected_job.id) is None
+
+        # Post-enqueue persist failure must not roll back committed enqueue.
+        failing_job = Job(category="test", channel_id=chan_save_err_id)
+        monkeypatch.setattr(failing_job, "save", lambda: (_ for _ in ()).throw(RuntimeError("db-down")))
+        with pytest.raises(RuntimeError, match="db-down"):
+            await failing_job.async_scheduled()
+        assert failing_job.status == Status.SCHEDULED.value
+        assert manager.available(chan_save_err_id).length() == 1
+    finally:
+        manager.remove(chan_ok_id)
+        manager.remove(chan_stop_id)
+        manager.remove(chan_save_err_id)
+        set_job_store(prev_store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "non_initial_status",
+    [
+        Status.IN_PROGRESS.value,
+        Status.COMPLETED.value,
+        Status.FAILED.value,
+        Status.CANCELLED.value,
+    ],
+)
+async def test_from_record_blocks_reschedule_of_non_initial_status(non_initial_status):
+    prev_store = get_job_store()
+    set_job_store(InMemoryJobStore())
+    chan_id = f"from-rec-guard-{non_initial_status}"
+    try:
+        chan = manager.available(chan_id)
+        rec = JobRecord(
+            id=f"job-{non_initial_status}",
+            category="cat",
+            channel_id=chan_id,
+            status=non_initial_status,
+            created="2026-01-01T00:00:00Z",
+            updated="2026-01-01T00:00:00Z",
+            workflow_count=0,
+            version=2,
+        )
+        rehydrated = Job.from_record(rec)
+        with pytest.raises(RuntimeError, match="non-initial status"):
+            await rehydrated.async_scheduled()
+        assert rehydrated.status == Status.UNKNOWN.value
+        assert chan.length() == 0
+
+        err_holder: list[BaseException] = []
+
+        def sync_call() -> None:
+            try:
+                rehydrated.scheduled()
+            except BaseException as exc:
+                err_holder.append(exc)
+
+        await asyncio.to_thread(sync_call)
+        assert len(err_holder) == 1
+        assert isinstance(err_holder[0], RuntimeError)
+        assert chan.length() == 0
+    finally:
+        manager.remove(chan_id)
+        set_job_store(prev_store)
+
+
+@pytest.mark.asyncio
+async def test_from_record_allows_unknown_async_scheduled_and_manual_apply_event():
+    prev_store = get_job_store()
+    set_job_store(InMemoryJobStore())
+    chan_id = "from-rec-unknown-ok"
+    try:
+        chan = manager.available(chan_id)
+        rec = JobRecord(
+            id="job-unknown-ok",
+            category="cat",
+            channel_id=chan_id,
+            status=Status.UNKNOWN.value,
+            created="2026-01-01T00:00:00Z",
+            updated="2026-01-01T00:00:00Z",
+            workflow_count=0,
+            version=1,
+        )
+        rehydrated_unknown = Job.from_record(rec)
+        await rehydrated_unknown.async_scheduled()
+        assert rehydrated_unknown.status == Status.SCHEDULED.value
+        assert chan.length() == 1
+
+        # Rehydrating InProgress still blocks async_scheduled(), while manual apply_event remains usable.
+        inprog_rec = replace(rec, id="job-inprog-manual", status=Status.IN_PROGRESS.value)
+        rehydrated_manual = Job.from_record(inprog_rec)
+        rehydrated_manual.apply_event(events.INIT)
+        rehydrated_manual.apply_event(events.SCHEDULE)
+        rehydrated_manual.apply_event(events.RUN)
+        rehydrated_manual.apply_event(events.COMPLETE)
+        assert rehydrated_manual.status == Status.COMPLETED.value
+    finally:
+        manager.remove(chan_id)
+        set_job_store(prev_store)
+
+
+@pytest.mark.asyncio
+async def test_worker_terminal_save_false_refreshes_occ_and_raises_on_conflict():
+    prev_store = get_job_store()
+    store = InMemoryJobStore()
+    set_job_store(store)
+    try:
+
+        def bump_version_during_work(task, ctx):
+            cur = store.get(job.id)
+            assert cur is not None
+            assert store.put(
+                JobRecord(
+                    id=cur.id,
+                    category=cur.category,
+                    channel_id=cur.channel_id,
+                    status=Status.IN_PROGRESS.value,
+                    created=cur.created,
+                    updated="2026-01-01T00:00:01Z",
+                    workflow_count=cur.workflow_count,
+                    version=cur.version,
+                    payload=cur.payload,
+                )
+            )
+
+        wf = Workflow()
+        wf.add_task(
+            Task(
+                channel_id="worker-occ",
+                dag_id="d",
+                fingerprint="f",
+                name="bump",
+                category="test",
+                description="",
+                tags=[],
+                executor=CallableExecutor(bump_version_during_work),
+            )
+        )
+        job = Job(category="test", channel_id="worker-occ")
+        job.workflows.append(wf)
+        job.apply_event(events.INIT)
+        job.apply_event(events.SCHEDULE)
+        assert job.save() is True
+        chan = Channel()
+        assert await chan.send(job) == "ok"
+        await Worker(chan).run_once()
+        durable = store.get(job.id)
+        assert durable is not None
+        assert durable.status == Status.COMPLETED.value
+        assert durable.version == 4
+        assert job.version == 4
+
+        # Conflict with a distinct durable terminal state must raise instead of swallowing False.
+        def conflict_terminal_during_work(task, ctx):
+            cur = store.get(job2.id)
+            assert cur is not None
+            assert store.put(
+                JobRecord(
+                    id=cur.id,
+                    category=cur.category,
+                    channel_id=cur.channel_id,
+                    status=Status.FAILED.value,
+                    created=cur.created,
+                    updated="2026-01-01T00:00:02Z",
+                    workflow_count=cur.workflow_count,
+                    version=cur.version,
+                    payload=cur.payload,
+                )
+            )
+
+        wf2 = Workflow()
+        wf2.add_task(
+            Task(
+                channel_id="worker-conflict",
+                dag_id="d2",
+                fingerprint="f2",
+                name="conflict",
+                category="test",
+                description="",
+                tags=[],
+                executor=CallableExecutor(conflict_terminal_during_work),
+            )
+        )
+        job2 = Job(category="test", channel_id="worker-conflict")
+        job2.workflows.append(wf2)
+        job2.apply_event(events.INIT)
+        job2.apply_event(events.SCHEDULE)
+        assert job2.save() is True
+        chan2 = Channel()
+        assert await chan2.send(job2) == "ok"
+        with pytest.raises(RuntimeError, match="Completed persist skipped"):
+            await Worker(chan2).run_once()
+        assert job2.status == Status.COMPLETED.value
+    finally:
+        set_job_store(prev_store)
+
+
+def test_dispatcher_new_processor_thread_safe_singleton():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pypepper.scheduler.job import dispatcher
+
+    key = "concurrent-proc-key"
+    dispatcher._processors.pop(key, None)
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            procs = list(pool.map(lambda _: dispatcher._available_processor(key), range(32)))
+        assert len({id(p) for p in procs}) == 1
+    finally:
+        dispatcher._processors.pop(key, None)

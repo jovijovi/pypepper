@@ -87,10 +87,14 @@ does not wrap user functions. Cancellation is cooperative: the Worker
 skips work if the job is already cancelled, and stops before `COMPLETE` at workflow
 boundaries. It does **not** interrupt a sync workflow mid-`to_thread`. Prefer
 `Channel.request_stop()` to stop the consumer loop (sets read-only `stop` and wakes a
-blocked `receive()` via an event, without occupying queue slots). `send` and
-`request_stop` are serialized on an instance lock: a successful enqueue and a
-stop-reject are mutually exclusive. While stopped, `Channel.send` returns `"stopped"` and
-`Job.scheduled()` raises `ChannelStoppedError`. Worker **drains** leftovers after
+blocked `receive()` via an event, without occupying queue slots). `send`, `send_nowait`,
+and `request_stop` are serialized on an instance lock and automatically marshal onto
+the active consumer event loop via `call_soon_threadsafe` when called from another
+thread or loop: a successful enqueue and a stop-reject are mutually exclusive.
+`receive()` cancellation cancels internal waiter tasks cleanly and returns any
+already-dequeued item to the queue so the next job is never swallowed. While
+stopped, `Channel.send` / `Channel.send_nowait` return `"stopped"` and
+`Job.scheduled()` / `Job.async_scheduled()` raise `ChannelStoppedError`. Worker **drains** leftovers after
 stop: `run_once` still calls `receive()` (stop + empty → `None`; stop + queued →
 process the job). `run_forever` exits when `run_once` returns `None` (stopped and
 empty), not on an idle empty queue alone. Stop is **not** job cancel — queued jobs
@@ -133,8 +137,9 @@ Workflows / executors are **not** serialized unless every task has `executor_id`
 `to_record()` may include a JSON `payload`. Rebuild a runnable job with
 `executor_registry.register(...)` and `Job.from_record(record)` (missing ids raise
 `ValueError`). `from_record` rebuilds workflows and leaves the FSM at Unknown so
-`scheduled()` can run again; it does not restore `record.status`. `put` returns
-`True`/`False`; a `False` skip does not rewind
+`scheduled()` / `async_scheduled()` can run again for initial/`Scheduled` snapshots;
+rehydrating `InProgress` or terminal snapshots blocks `scheduled()` / `async_scheduled()`
+with `RuntimeError`. `put` returns `True`/`False`; a `False` skip does not rewind
 `Job.status`. Successful writes increment store `version` (OCC).
 
 Default backend is **in-memory**. Switch to a database with `configure_job_store` (or YAML `scheduler.jobStore`):
@@ -197,11 +202,12 @@ Connections reuse [`helper.db`](helper-db.md) settings style (`uri` or discrete 
 `COMPLETE` when the job is already `Cancelled`). `Job.cancel()` persists `Cancelled`.
 
 `Job.scheduled()` / `Processor.run` must be called from a **sync** context. They raise
-`RuntimeError` if an event loop is already running. From async code: apply `INIT` then
-`SCHEDULE`, `await Channel.send(job)` (must be `"ok"`; `"stopped"` / `"full"` are
-rejections), then `job.save()`, and consume with `Worker`. Prefer
-`Job.scheduled()` from sync code so failures raise `ChannelStoppedError` /
-`ChannelFullError`. If the store has no Scheduled row when the Worker dequeues the
+`RuntimeError` if an event loop is already running; from async code use
+`await job.async_scheduled()` (or apply `INIT` then `SCHEDULE`,
+`await Channel.send(job)` returning `"ok"` / `"stopped"` / `"full"`, then
+`job.save()`), and consume with `Worker`. Prefer
+`Job.scheduled()` (sync) or `await job.async_scheduled()` (async) so failures raise
+`ChannelStoppedError` / `ChannelFullError`. If the store has no Scheduled row when the Worker dequeues the
 job, it heals that snapshot before `RUN`. If that heal persist still fails, the
 Worker follows the RUN persist-failure path (prefer Failed, else restore and
 re-enqueue). `put` False on RUN follows durable Cancelled/InProgress/terminals
@@ -212,8 +218,8 @@ and does not run workflows.
 - **Schedule** (`INIT`/`SCHEDULE` in `dispatch`): roll back FSM and `Job.status` so `scheduled()` can retry (no store write yet).
 - **Enqueue** (channel/processor setup or send rejected): roll back FSM/`Job.status` with **no store write**. After a successful send, persist Scheduled (retries `save()` a few times, including `False` skip). If that `save()` still fails, do **not** roll back — the job is on the channel (store may lack a Scheduled row until Worker heal / RUN `save`); do not treat it as “nothing queued.”
 - **Start (`RUN`)**: if the store has no row, persist Scheduled first. If Running snapshot fails or `put` returns `False`, do not run workflows. Follow durable Cancelled/InProgress/terminals. Otherwise prefer persist `Failed`. If that also fails and the job is already `Cancelled`, keep Cancelled and retry `job.save()` only — do **not** restore pre-RUN over a winning cancel. Otherwise restore pre-RUN and **re-enqueue** when possible, then raise `JobRequeuedError` so `run_forever` **re-raises** (job stays queued; no busy-spin). If re-enqueue fails, persist Failed, set `.job`, and raise `JobRedeliveryError` (`full` stops immediately; `stopped` drains leftovers first).
-- **After work** (COMPLETE/FAIL via Worker): keep the terminal FSM; retry `job.save()` only — do not re-run workflows because the snapshot write failed.
-- **Cancel** (`Job.cancel()`): validate and apply `CANCEL` under `Job._lock` before setting the context cancel event (invalid states raise without polluting the cancel token), then `save()`; on persist failure keep Cancelled in the FSM and retry `job.save()` only. The Worker does not apply `CANCEL` — it skips or exits when the job is already cancelled (and retries Cancelled persist if the store lags).
+- **After work** (COMPLETE/FAIL via Worker): atomically check for concurrent `Cancelled` and apply the terminal transition under `Job._lock`, then persist with bounded OCC version refresh when `save()` returns `False` due to version skew behind an earlier lifecycle; keep the terminal FSM and propagate errors cleanly (retry `job.save()` only — do not re-run workflows because the snapshot write failed).
+- **Cancel** (`Job.cancel()`): validate and apply `CANCEL` under `Job._lock` before setting the context cancel event (invalid states raise without polluting the cancel token), then persist with bounded OCC version refresh on stale version skip; on terminal conflict or persistent skip/error keep Cancelled in the FSM and propagate failure so callers retry `job.save()` only. The Worker guards `RUN` / `FAIL` / `COMPLETE` / pre-RUN restore under `Job._lock` and skips or exits when already cancelled (retrying Cancelled persist with OCC refresh if the store lags).
 - `Job.save()` updates in-memory `updated` / `version` only after `put` returns `True`. `apply_event` keeps `Job.status` aligned with the FSM; skip does not rewind it.
 - `Job.to_record()` reports FSM status (authoritative), which may lead last durable store status when a persist fails or is skipped.
 - `IJobStore.put` upserts by `id` and must not overwrite an existing row's `created`. It must not replace a durable status with an earlier lifecycle (Scheduled cannot overwrite InProgress/terminal). Distinct terminals (Failed/Completed/Cancelled) do not overwrite each other. Updates need a matching `version` (then the store increments it). `Job.save()` does not rewind in-memory `status`/`updated` when that write is skipped (`put` returns `False`).

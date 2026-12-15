@@ -11,7 +11,13 @@ from pypepper.fsm.fsm import State
 from pypepper.fsm.interfaces import IState
 from pypepper.scheduler import events
 from pypepper.scheduler.channel import SEND_FULL, SEND_OK, Channel
-from pypepper.scheduler.job import Job, JobRedeliveryError, JobRequeuedError
+from pypepper.scheduler.job import (
+    TERMINAL_STATUSES,
+    Job,
+    JobRedeliveryError,
+    JobRequeuedError,
+    persist_snapshot_with_occ_refresh,
+)
 from pypepper.scheduler.status import Status
 
 _FOLLOW_WITHOUT_RUN = frozenset(
@@ -24,17 +30,46 @@ _FOLLOW_WITHOUT_RUN = frozenset(
 )
 
 
-def _follow_durable_status(job: Job, status: str) -> None:
+class _JobAlreadyCancelledError(RuntimeError):
+    """Internal sentinel when local Cancelled lifecycle wins before Failed."""
+
+
+def _follow_durable_status(job: Job, status: str) -> bool:
+    """Sync local lifecycle to durable status unless local Cancelled beats non-terminal durable."""
     with job._lock:
+        if job._current_status() == Status.CANCELLED.value and status not in TERMINAL_STATUSES:
+            return False
         job._fsm.restore(State(Status(status)))
         job.status = status
+        return True
+
+
+def _sync_cancelled_locked(job: Job) -> None:
+    """Apply ``CANCEL`` under ``job._lock`` unless already Cancelled."""
+    with job._lock:
+        if job._current_status() != Status.CANCELLED.value:
+            job.apply_event(events.CANCEL)
+            job._cancel_event.set()
+            job.share_cancel_event()
+
+
+def _restore_pre_run_unless_cancelled(job: Job, prev_state: IState | None, prev_status: str) -> bool:
+    """Restore pre-RUN lifecycle under ``job._lock``; return False if Cancelled won."""
+    with job._lock:
+        if job._current_status() == Status.CANCELLED.value:
+            return False
+        job.restore_lifecycle(prev_state, prev_status)
+        return True
 
 
 def _force_failed_lifecycle(job: Job) -> None:
-    """Move the FSM to Failed. ``FAIL`` is InProgress-only; otherwise restore."""
+    """Move the FSM to Failed unless already Failed or Cancelled."""
     with job._lock:
-        if job._current_status() == Status.FAILED.value:
+        current = job._current_status()
+        if current == Status.FAILED.value:
             return
+        if current == Status.CANCELLED.value:
+            raise _JobAlreadyCancelledError(f"Job already cancelled: id={job.id}")
         try:
             job.apply_event(events.FAIL)
         except Exception:
@@ -43,33 +78,44 @@ def _force_failed_lifecycle(job: Job) -> None:
 
 
 def _persist_failed_snapshot(job: Job) -> None:
-    """Prefer a Failed snapshot. Skip (``save()`` False) is persist failure."""
+    """Prefer a Failed snapshot, refreshing stale OCC version when needed."""
     _force_failed_lifecycle(job)
-    if not job.save():
-        raise RuntimeError(f"Job Failed persist skipped: id={job.id}")
+    persist_snapshot_with_occ_refresh(job)
 
 
 def _mark_undeliverable_failed(job: Job) -> None:
-    """Persist Failed when re-enqueue is impossible (FSM may still be Scheduled)."""
-    _force_failed_lifecycle(job)
+    """Persist Failed when re-enqueue is impossible, unless Cancelled won concurrently."""
     try:
-        if not job.save():
-            log.error(f"Job undeliverable Failed persist skipped: id={job.id}")
+        _force_failed_lifecycle(job)
+    except _JobAlreadyCancelledError:
+        _ensure_cancelled_persisted_logged(job)
+        return
+    try:
+        persist_snapshot_with_occ_refresh(job)
     except Exception as exc:
         log.error(f"Job undeliverable Failed persist failed: id={job.id}: {exc}")
 
 
-def _transition_and_save_terminal(job: Job, event: IEvent) -> None:
+def _transition_and_save_terminal(job: Job, event: IEvent) -> bool:
     """
-    Apply a terminal FSM event (COMPLETE / FAIL) then persist.
+    Atomically guard against cancel, apply a terminal FSM event (COMPLETE / FAIL), and persist.
 
     Cancel is applied by ``Job.cancel()``, not here. Work (or failure) has already
-    happened: keep the terminal FSM state even if persistence fails. Callers should
-    retry ``job.save()`` only — never re-run workflows solely because the terminal
-    snapshot write failed.
+    happened: keep the terminal FSM state even if persistence fails. Returns ``False``
+    if ``Cancelled`` already won before ``event`` could be applied (after retrying
+    Cancelled persistence). Returns ``True`` when the terminal state is persisted.
     """
-    job.apply_event(event)
-    job.save()
+    with job._lock:
+        if job._current_status() == Status.CANCELLED.value:
+            cancelled_first = True
+        else:
+            cancelled_first = False
+            job.apply_event(event)
+    if cancelled_first:
+        _ensure_cancelled_persisted(job)
+        return False
+    persist_snapshot_with_occ_refresh(job)
+    return True
 
 
 def _ensure_cancelled_persisted(job: Job) -> None:
@@ -77,7 +123,7 @@ def _ensure_cancelled_persisted(job: Job) -> None:
     saved = Job.get_saved(job.id)
     if saved is not None and saved.status == Status.CANCELLED.value:
         return
-    job.save()
+    persist_snapshot_with_occ_refresh(job)
 
 
 def _ensure_cancelled_persisted_logged(job: Job, *, cause: BaseException | None = None) -> None:
@@ -165,11 +211,9 @@ class Worker:
         save_exc: BaseException,
     ) -> None:
         try:
-            if job.is_cancelled():
-                raise RuntimeError(f"Job already cancelled: id={job.id}")
             await asyncio.to_thread(_persist_failed_snapshot, job)
         except Exception as fail_save_exc:
-            if job.is_cancelled():
+            if not _restore_pre_run_unless_cancelled(job, prev_state, prev_status):
                 try:
                     await asyncio.to_thread(_ensure_cancelled_persisted, job)
                 except Exception as cancel_save_exc:
@@ -183,7 +227,6 @@ class Worker:
                     f"cancel already applied (skip restore): {fail_save_exc}"
                 )
                 raise save_exc from fail_save_exc
-            job.restore_lifecycle(prev_state, prev_status)
             log.error(
                 f"Job RUN persist failed: id={job.id}, error={save_exc}; FAIL persist also failed: {fail_save_exc}"
             )
@@ -194,14 +237,17 @@ class Worker:
         raise save_exc
 
     async def _process(self, job: Job) -> None:
-        if job.is_cancelled():
+        with job._lock:
+            if job._current_status() == Status.CANCELLED.value:
+                already_cancelled = True
+            else:
+                already_cancelled = False
+                prev_state = job._fsm.current()
+                prev_status = job.status
+        if already_cancelled:
             log.info(f"Job already cancelled, skip: id={job.id}")
             await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
             return
-
-        with job._lock:
-            prev_state = job._fsm.current()
-            prev_status = job.status
 
         try:
             existing = await asyncio.to_thread(Job.get_saved, job.id)
@@ -214,7 +260,17 @@ class Worker:
             await self._fail_or_restore_after_run_persist(job, prev_state, prev_status, heal_exc)
             return
 
-        job.apply_event(events.RUN)
+        with job._lock:
+            if job._current_status() == Status.CANCELLED.value:
+                cancelled_before_run = True
+            else:
+                cancelled_before_run = False
+                job.apply_event(events.RUN)
+        if cancelled_before_run:
+            log.info(f"Job cancelled before RUN, skip: id={job.id}")
+            await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
+            return
+
         try:
             applied = await asyncio.to_thread(job.save)
         except Exception as save_exc:
@@ -225,12 +281,15 @@ class Worker:
             durable = await asyncio.to_thread(Job.get_saved, job.id)
             durable_status = None if durable is None else durable.status
             if durable_status == Status.CANCELLED.value:
-                if not job.is_cancelled():
-                    job.apply_event(events.CANCEL)
+                _sync_cancelled_locked(job)
                 await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
                 return
-            if durable_status in _FOLLOW_WITHOUT_RUN:
-                _follow_durable_status(job, durable_status)
+            if durable is not None and durable_status in _FOLLOW_WITHOUT_RUN:
+                followed = _follow_durable_status(job, durable_status)
+                if not followed:
+                    log.info(f"Job cancelled before following durable {durable_status}: id={job.id}")
+                    await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
+                    return
                 log.info(f"Job RUN snapshot skipped; following durable {durable_status}: id={job.id}")
                 return
             await self._fail_or_restore_after_run_persist(
@@ -257,27 +316,36 @@ class Worker:
                 await asyncio.to_thread(_ensure_cancelled_persisted_logged, job, cause=e)
                 return
             try:
-                await asyncio.to_thread(_transition_and_save_terminal, job, events.FAIL)
+                applied_terminal = await asyncio.to_thread(_transition_and_save_terminal, job, events.FAIL)
             except Exception as save_exc:
+                if job.is_cancelled():
+                    log.error(
+                        f"Job cancelled but Cancelled persist failed: id={job.id}; retry job.save only: {save_exc}"
+                    )
+                    raise save_exc from e
                 log.error(
                     f"Job failed: id={job.id}, error={e}; "
                     f"terminal persist also failed (retry job.save only): {save_exc}"
                 )
                 raise e from save_exc
+            if not applied_terminal:
+                log.info(f"Job cancelled (workflow error ignored): id={job.id}, error={e}")
+                return
             log.error(f"Job failed: id={job.id}, error={e}")
             raise
 
-        if job.is_cancelled():
-            log.info(f"Job cancelled before complete: id={job.id}")
-            await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
-            return
-
         try:
-            await asyncio.to_thread(_transition_and_save_terminal, job, events.COMPLETE)
+            applied_terminal = await asyncio.to_thread(_transition_and_save_terminal, job, events.COMPLETE)
         except Exception as save_exc:
-            log.error(
-                f"Job completed but terminal persist failed: id={job.id}; "
-                f"retry job.save only (do not re-run workflows): {save_exc}"
-            )
+            if job.is_cancelled():
+                log.error(f"Job cancelled but Cancelled persist failed: id={job.id}; retry job.save only: {save_exc}")
+            else:
+                log.error(
+                    f"Job completed but terminal persist failed: id={job.id}; "
+                    f"retry job.save only (do not re-run workflows): {save_exc}"
+                )
             raise
+        if not applied_terminal:
+            log.info(f"Job cancelled before complete: id={job.id}")
+            return
         log.info(f"Job completed: id={job.id}")

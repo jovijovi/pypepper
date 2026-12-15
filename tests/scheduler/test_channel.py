@@ -1,6 +1,9 @@
+import asyncio
+import threading
+
 import pytest
 from pypepper.scheduler import channel
-from pypepper.scheduler.channel import Channel
+from pypepper.scheduler.channel import Channel, manager
 
 SEND_ROUND = 3
 TOTAL_LENGTH = 2 * SEND_ROUND
@@ -194,6 +197,174 @@ async def test_async_run_full_is_full_even_if_later_stopped():
     with pytest.raises(ChannelFullError, match="channel full"):
         await Processor.async_run(job, chan)
     chan.request_stop()
+
+
+@pytest.mark.asyncio
+async def test_channel_receive_cancel_does_not_swallow_next_item():
+    chan = Channel()
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(chan.receive(), timeout=0.05)
+
+    assert await chan.send("job-after-cancel") == "ok"
+    assert chan.length() == 1
+    assert await asyncio.wait_for(chan.receive(), timeout=0.5) == "job-after-cancel"
+
+
+@pytest.mark.asyncio
+async def test_channel_receive_cancel_requeues_popped_item():
+    chan = Channel()
+    recv_task = asyncio.create_task(chan.receive())
+    await asyncio.sleep(0)
+
+    assert await chan.send("popped-before-cancel") == "ok"
+    recv_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await recv_task
+
+    assert await asyncio.wait_for(chan.receive(), timeout=0.5) == "popped-before-cancel"
+
+
+def test_channel_cross_thread_send_nowait_send_and_request_stop():
+    import time
+
+    chan = Channel()
+    received: list[object] = []
+    ready = threading.Event()
+    warmed = threading.Event()
+    drained_all = threading.Event()
+    errors: list[BaseException] = []
+
+    async def consumer() -> None:
+        ready.set()
+        while True:
+            item = await chan.receive()
+            if item is None:
+                return
+            received.append(item)
+            if item == "warm":
+                warmed.set()
+            if len(received) == 3:
+                drained_all.set()
+
+    def run_consumer() -> None:
+        try:
+            asyncio.run(consumer())
+        except BaseException as exc:
+            errors.append(exc)
+
+    t = threading.Thread(target=run_consumer, daemon=True)
+    t.start()
+    assert ready.wait(timeout=2.0)
+
+    # Ensure consumer enters receive() and binds _loop before exercising foreign-loop sends.
+    assert chan.send_nowait("warm") == "ok"
+    assert warmed.wait(timeout=2.0)
+    deadline = time.monotonic() + 2.0
+    while chan._loop is None and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert chan._loop is not None
+    time.sleep(0.01)
+
+    assert chan.send_nowait("sync-item") == "ok"
+
+    async def foreign_send() -> str:
+        return await chan.send("foreign-loop-item")
+
+    assert asyncio.run(foreign_send()) == "ok"
+    assert drained_all.wait(timeout=2.0)
+
+    chan.request_stop()
+    t.join(timeout=2.0)
+    assert not t.is_alive()
+    assert errors == []
+    assert received == ["warm", "sync-item", "foreign-loop-item"]
+    assert chan.send_nowait("after-stop") == "stopped"
+    assert asyncio.run(chan.send("after-stop-async")) == "stopped"
+
+
+def test_channel_manager_remove_missing_key_returns_none():
+    key_a = "remove-missing-test-existing"
+    key_missing = "remove-missing-test-absent"
+    chan = Channel()
+    manager.put(key_a, chan)
+    try:
+        assert manager.remove(key_missing) is None
+        assert manager.get(key_a) is chan
+    finally:
+        assert manager.remove(key_a) is chan
+        assert manager.remove(key_a) is None
+
+
+@pytest.mark.asyncio
+async def test_channel_receive_outer_cancel_during_pending_cleanup_does_not_swallow(monkeypatch):
+    chan = Channel()
+    cleanup_entered = asyncio.Event()
+    cleanup_release = asyncio.Event()
+    orig_wait = chan._stopped.wait
+
+    async def blocking_cleanup_wait() -> bool:
+        try:
+            return await orig_wait()
+        except asyncio.CancelledError:
+            cleanup_entered.set()
+            await cleanup_release.wait()
+            raise
+
+    monkeypatch.setattr(chan._stopped, "wait", blocking_cleanup_wait)
+    recv_task = asyncio.create_task(chan.receive())
+    await asyncio.sleep(0)
+
+    # get_task wins while stop_task is cancelled and pauses during cleanup await.
+    assert await chan.send("popped-before-pending-cancel") == "ok"
+    await asyncio.wait_for(cleanup_entered.wait(), timeout=1.0)
+
+    recv_task.cancel()
+    cleanup_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await recv_task
+
+    # Already-popped item was requeued rather than lost when outer cancel hit pending cleanup.
+    assert await asyncio.wait_for(chan.receive(), timeout=0.5) == "popped-before-pending-cancel"
+
+
+@pytest.mark.asyncio
+async def test_channel_bounded_requeue_preserves_item_without_exceeding_maxsize():
+    chan = Channel(maxsize=1)
+    recv_task = asyncio.create_task(chan.receive())
+    await asyncio.sleep(0)
+
+    assert await chan.send("first") == "ok"
+    await asyncio.sleep(0)  # allow get_task to pop "first" from _queue
+    assert await chan.send("second") == "ok"  # producer fills freed slot before cancel
+
+    recv_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await recv_task
+
+    assert chan._queue.qsize() <= 1
+    assert chan.length() == 2
+    assert await chan.send("third") == "full"
+    assert await asyncio.wait_for(chan.receive(), timeout=0.5) == "first"
+    assert await asyncio.wait_for(chan.receive(), timeout=0.5) == "second"
+
+
+def test_channel_request_stop_on_paused_loop_wakes_on_resume():
+    chan = Channel()
+    loop = asyncio.new_event_loop()
+    try:
+        recv_task = loop.create_task(chan.receive())
+        loop.run_until_complete(asyncio.sleep(0))
+        assert chan._loop is loop
+        assert not loop.is_running()
+
+        # Request stop from a foreign thread while target loop is merely paused, not closed.
+        t = threading.Thread(target=chan.request_stop)
+        t.start()
+        t.join(timeout=2.0)
+
+        assert loop.run_until_complete(asyncio.wait_for(recv_task, timeout=1.0)) is None
+    finally:
+        loop.close()
 
 
 if __name__ == "__main__":
