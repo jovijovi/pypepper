@@ -360,5 +360,50 @@ def test_event_classes_use_slots_and_reject_unknown_payload_keys():
         event.Payload({'id': 'p1', 'unexpected': 'boom'})
 
 
+def test_add_payload_clears_stale_digest_when_hash_alg_omitted():
+    evt = event.new(name='ResetDigest')
+    evt.add_payload('p1', 'cat', b'first', hash_alg='SHA256')
+    assert evt.data.payload.digest is not None
+
+    evt.add_payload('p2', 'cat', b'second', hash_alg=None)
+    assert evt.data.payload.id == 'p2'
+    assert evt.data.payload.raw == b'second'
+    assert evt.data.payload.digest is None
+
+
+def test_event_value_equality_and_slots():
+    evt1 = event.new(name='OrderCreated', src='checkout')
+    evt1.add_payload('p1', 'json', b'{"ok":true}', hash_alg='SHA256')
+    restored = event.unmarshal(evt1.marshal())
+
+    assert restored == evt1
+    assert restored.data == evt1.data
+    assert restored.data.header == evt1.data.header
+    assert restored.data.payload == evt1.data.payload
+    assert (evt1 == 'not-an-event') is False
+
+    evt2 = event.unmarshal(evt1.marshal())
+    evt2.set_name('Modified')
+    assert evt2 != evt1
+    assert not hasattr(evt1, '__dict__')
+
+
+def test_event_unmarshal_enforces_max_bytes():
+    evt = event.new(name='Big')
+    raw_json = evt.marshal()
+    with pytest.raises(ValueError, match='max_bytes'):
+        event.unmarshal(raw_json, max_bytes=32)
+    with pytest.raises(ValueError, match='max_bytes'):
+        event.unmarshal(raw_json.encode('utf-8'), max_bytes=32)
+    # Multi-byte UTF-8 under max_bytes char count (32 chars) but over byte budget (72 bytes).
+    mb_str = json.dumps({'name': '你' * 20}, ensure_ascii=False)
+    assert len(mb_str) == 32
+    assert len(mb_str.encode('utf-8')) > 32
+    with pytest.raises(ValueError, match='max_bytes'):
+        event.unmarshal(mb_str, max_bytes=32)
+
+    assert event.unmarshal(raw_json, max_bytes=None) == evt
+
+
 if __name__ == '__main__':
     pytest.main()

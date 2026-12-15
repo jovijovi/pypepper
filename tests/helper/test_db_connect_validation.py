@@ -191,3 +191,93 @@ def test_ping_executes_select_one_and_handles_closed_or_error(mod):
     assert broken_conn.executed == ["SELECT 1"]
     assert broken_conn.rollbacks == 1
     assert broken_conn.in_transaction() is False
+
+
+@pytest.mark.parametrize("mod", [postgres, mysql])
+def test_ping_closes_cursor_result(mod):
+    class _Result:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    result = _Result()
+
+    class _Conn:
+        closed = False
+
+        def in_transaction(self) -> bool:
+            return False
+
+        def execute(self, stmt):
+            return result
+
+        def rollback(self) -> None:
+            pass
+
+    assert mod.ping(_Conn()) is True  # type: ignore[arg-type]
+    assert result.closed is True
+
+
+@pytest.mark.parametrize(("mod", "scheme"), [(postgres, "postgresql+psycopg"), (mysql, "mysql+pymysql")])
+def test_connect_reuses_engine_and_dispose_releases_pool(monkeypatch, mod, scheme: str):
+    created: list[object] = []
+
+    class _FakeConn:
+        def __init__(self, engine: object) -> None:
+            self.engine = engine
+            self.closed = False
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.closed = True
+            self.close_calls += 1
+
+    class _FakeEngine:
+        def __init__(self, uri: str) -> None:
+            self.uri = uri
+            self.disposed = 0
+
+        def connect(self) -> _FakeConn:
+            return _FakeConn(self)
+
+        def dispose(self) -> None:
+            self.disposed += 1
+
+    def fake_create_engine(uri: str, *args, **kwargs):
+        assert kwargs.get("pool_pre_ping") is True
+        eng = _FakeEngine(uri)
+        created.append(eng)
+        return eng
+
+    monkeypatch.setattr(mod, "create_engine", fake_create_engine)
+    cfg = mod.Config(uri=f"{scheme}://u:p@localhost/reuse_db")
+
+    conn1 = mod.connect(cfg)
+    conn2 = mod.connect(cfg)
+    assert len(created) == 1
+    assert conn1 is not conn2
+
+    mod.close(conn1)
+    assert conn1.closed is True
+    assert created[0].disposed == 0  # type: ignore[attr-defined]
+
+    # dispose(conn) after close(conn) MUST still evict the cached Engine so reconnect opens fresh.
+    mod.dispose(conn1)
+    assert created[0].disposed == 1  # type: ignore[attr-defined]
+
+    # Reconnecting after dispose creates a fresh Engine instead of returning a disposed pool.
+    conn3 = mod.connect(cfg)
+    assert len(created) == 2
+
+    # Cross-backend disposal must raise ValueError rather than corrupting the other backend's cache.
+    other_mod = mysql if mod is postgres else postgres
+    with pytest.raises(ValueError, match="belongs to backend"):
+        other_mod.dispose(conn3)
+    assert created[1].disposed == 0  # type: ignore[attr-defined]
+
+    mod.close()  # no-arg close disposes remaining backend pools
+    assert created[1].disposed == 1  # type: ignore[attr-defined]
+    assert conn2.closed is False
+    assert conn3.closed is False

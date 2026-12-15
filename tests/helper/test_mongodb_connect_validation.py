@@ -63,3 +63,36 @@ def test_mongodb_connect_forwards_custom_uuid_representation(monkeypatch):
     )
     assert calls[0]["uuidRepresentation"] == "pythonLegacy"
     assert calls[1]["uuidRepresentation"] == "csharpLegacy"
+
+
+def test_mongodb_connect_and_close_preserve_other_aliases(monkeypatch):
+    from pypepper.scheduler.store import mongodb as store_mongodb
+
+    connected: list[dict[str, object]] = []
+    disconnected: list[str | None] = []
+    store_disconnected: list[str | None] = []
+
+    monkeypatch.setattr(mongodb, "connect_db", lambda **kwargs: connected.append(kwargs))
+    monkeypatch.setattr(mongodb, "disconnect", lambda *, alias=None: disconnected.append(alias))
+    monkeypatch.setattr(store_mongodb, "disconnect", lambda alias=None: store_disconnected.append(alias))
+    monkeypatch.setattr(store_mongodb, "mongo_connect", lambda **kwargs: None)
+
+    store = store_mongodb.MongoJobStore(uri="mongodb://u:p@localhost:27017/jobs")
+    try:
+        mongodb.connect(mongodb.Config(uri="mongodb://u:p@localhost:27017/app", alias="helper-custom"))
+        assert connected[-1]["alias"] == "helper-custom"
+
+        mongodb.close()
+        mongodb.close("helper-custom")
+        assert disconnected == ["default", "helper-custom"]
+        assert store_mongodb._DEFAULT_ALIAS not in disconnected
+    finally:
+        store.close()
+        assert store_disconnected == [store_mongodb._DEFAULT_ALIAS, store_mongodb._DEFAULT_ALIAS]
+
+
+def test_mongodb_rejects_empty_alias():
+    with pytest.raises(ValueError, match="alias"):
+        mongodb.connect(mongodb.Config(uri="mongodb://u:p@localhost:27017/app", alias="  "))
+    with pytest.raises(ValueError, match="alias"):
+        mongodb.close("")

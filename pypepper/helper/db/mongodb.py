@@ -4,19 +4,22 @@ from __future__ import annotations
 
 from abc import ABCMeta
 
+from mongoengine import DEFAULT_CONNECTION_NAME, disconnect
 from mongoengine import connect as connect_db
-from mongoengine import disconnect_all
 
 from pypepper.helper.db.interfaces import IConfig
 
 
 class Config(IConfig, metaclass=ABCMeta):
+    """MongoDB / mongoengine connection configuration."""
+
     auth_source: str = "admin"
 
     # Configuring a UUID Representation
     # Ref 1: https://github.com/MongoEngine/mongoengine/issues/2728
     # Ref 2: https://pymongo.readthedocs.io/en/stable/examples/uuid.html#configuring-uuid-representation
     uuid_representation: str = "standard"
+    alias: str = DEFAULT_CONNECTION_NAME
 
     def __init__(
         self,
@@ -28,6 +31,7 @@ class Config(IConfig, metaclass=ABCMeta):
         db: str | None = None,
         auth_source: str = "admin",
         uuid_representation: str = "standard",
+        alias: str = DEFAULT_CONNECTION_NAME,
     ) -> None:
         super().__init__(
             uri=uri,
@@ -39,32 +43,49 @@ class Config(IConfig, metaclass=ABCMeta):
         )
         self.auth_source = auth_source
         self.uuid_representation = uuid_representation
+        self.alias = alias
+
+
+def _validate_alias(alias: object) -> str:
+    if not isinstance(alias, str) or not alias.strip():
+        raise ValueError("invalid mongodb alias")
+    return alias
+
+
+def _connect_kwargs(cfg: Config) -> dict[str, object]:
+    kwargs: dict[str, object]
+    if cfg.uri:
+        kwargs = {
+            "host": cfg.uri,
+            "uuidRepresentation": cfg.uuid_representation,
+        }
+    elif cfg.username and cfg.password and cfg.host and cfg.db:
+        kwargs = {
+            "username": cfg.username,
+            "password": cfg.password,
+            "host": cfg.host,
+            "port": cfg.port,
+            "db": cfg.db,
+            "authentication_source": cfg.auth_source,
+            "uuidRepresentation": cfg.uuid_representation,
+        }
+    else:
+        raise ValueError("mongodb connect requires uri=... or username, password, host, and db")
+
+    alias = _validate_alias(getattr(cfg, "alias", DEFAULT_CONNECTION_NAME))
+    if alias != DEFAULT_CONNECTION_NAME:
+        kwargs["alias"] = alias
+    return kwargs
 
 
 def connect(cfg: Config) -> None:
+    """Connect to MongoDB using a ``Config`` object."""
     if not cfg:
         raise ValueError("invalid database config")
 
-    if cfg.uri:
-        connect_db(
-            host=cfg.uri,
-            uuidRepresentation=cfg.uuid_representation,
-        )
-        return
-
-    if not (cfg.username and cfg.password and cfg.host and cfg.db):
-        raise ValueError("mongodb connect requires uri=... or username, password, host, and db")
-
-    connect_db(
-        username=cfg.username,
-        password=cfg.password,
-        host=cfg.host,
-        port=cfg.port,
-        db=cfg.db,
-        authentication_source=cfg.auth_source,
-        uuidRepresentation=cfg.uuid_representation,
-    )
+    connect_db(**_connect_kwargs(cfg))
 
 
-def close() -> None:
-    disconnect_all()
+def close(alias: str = DEFAULT_CONNECTION_NAME) -> None:
+    """Close only the target PyPepper MongoDB alias without affecting job store aliases."""
+    disconnect(alias=_validate_alias(alias))

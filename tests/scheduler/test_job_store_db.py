@@ -316,7 +316,7 @@ def test_db_scheduled_put_failure_after_enqueue_keeps_job_on_channel(backend: st
 
     inner = configure_job_store(backend, uri=uri)
     inner.clear()
-    set_job_store(_FailPutProxy(inner))
+    set_job_store(_FailPutProxy(inner), dispose_previous=False)
     channel_id = f"ch-fail-put-{backend}"
     manager.remove(channel_id)
     job = Job(category="x", channel_id=channel_id)
@@ -413,11 +413,25 @@ def test_db_store_list_pagination_and_sql_index(backend: str, uri: str):
             store.list(limit=-1)
 
         if isinstance(store, SqlJobStore):
+            from pypepper.scheduler.store.sql import LIST_INDEX_NAME
+
             indexes = inspect(store._engine).get_indexes(TABLE_NAME)
             assert any(
                 idx.get("name") == CHANNEL_INDEX_NAME or list(idx.get("column_names") or []) == ["channel_id"]
                 for idx in indexes
             )
+            assert any(
+                idx.get("name") == LIST_INDEX_NAME
+                or list(idx.get("column_names") or []) == ["channel_id", "created", "id"]
+                for idx in indexes
+            )
+        else:
+            from pypepper.scheduler.store.mongodb import LIST_INDEX_NAME as MONGO_LIST_INDEX_NAME
+            from pypepper.scheduler.store.mongodb import MongoJobStore
+
+            if isinstance(store, MongoJobStore):
+                idx_info = store._get_collection().index_information()
+                assert MONGO_LIST_INDEX_NAME in idx_info
     finally:
         store.clear()
         if isinstance(store, SqlJobStore):
