@@ -6,7 +6,9 @@ import pytest
 
 from pypepper.common import system
 from pypepper.common.config import config
+from pypepper.common.log import log
 from pypepper.common.tracing import shutdown as tracing_shutdown
+from pypepper.helper.db._sql import dispose_all_sql
 from pypepper.loader import loader
 from pypepper.network.http.sse.connection import connection_manager
 from pypepper.network.http.sse.security import sse_security
@@ -14,7 +16,7 @@ from pypepper.scheduler.channel import manager as channel_manager
 from pypepper.scheduler.executor import executor_registry
 from pypepper.scheduler.job import dispatcher as job_dispatcher
 from pypepper.scheduler.store import reset_job_store
-from pypepper.scheduler.workflow import clear_inflight_for_tests
+from pypepper.scheduler.workflow import clear_inflight_for_tests, shutdown_soft_timeout_pool
 from tests.support.devenv import DB_INFO, apply_db_constraint, tcp_port_open
 
 
@@ -43,10 +45,8 @@ def _reset_job_store_for_tests() -> None:
 
 
 def _reset_all_registries() -> None:
-    """Reset process-wide registries and singleton state."""
-    with connection_manager._lock:
-        connection_manager._connections.clear()
-    connection_manager.clear_replay_log()
+    """Reset process-wide registries, caches, pools, config, and singleton state."""
+    connection_manager.reset()
 
     with channel_manager._lock:
         channel_manager._job_channel.clear()
@@ -58,13 +58,17 @@ def _reset_all_registries() -> None:
         loader._module_loader_mapper.clear()
     executor_registry.clear()
     clear_inflight_for_tests()
+    shutdown_soft_timeout_pool()
+    dispose_all_sql()
 
+    config.reset()
     _reset_job_store_for_tests()
 
-    sse_security.reset_rate_limits()
+    sse_security.reset()
 
     tracing_shutdown()
     system.reset_shutdown_state()
+    log.reset()
 
 
 @pytest.fixture(autouse=True)

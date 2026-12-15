@@ -1,6 +1,7 @@
 """Unit tests for helper MongoDB connect validation (no running server required)."""
 
 import pytest
+
 from pypepper.helper.db import mongodb
 
 

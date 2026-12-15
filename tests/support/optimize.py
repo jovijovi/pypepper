@@ -8,11 +8,14 @@ import sys
 
 def assert_valueerror_under_optimize(code: str, match: str) -> None:
     """``code`` must raise ``ValueError`` containing ``match`` even with ``-O``."""
+    # Do NOT use `assert` inside the -O subprocess; -O strips assert statements completely.
     snippet = (
+        f"expected = {match!r}\n"
         "try:\n"
         f"    {code}\n"
         "except ValueError as e:\n"
-        f"    assert {match!r} in str(e)\n"
+        "    if expected not in str(e):\n"
+        '        raise SystemExit(f"expected {expected!r} in {str(e)!r}")\n'
         "    raise SystemExit(0)\n"
         "raise SystemExit('expected ValueError')\n"
     )

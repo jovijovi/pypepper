@@ -1,4 +1,5 @@
 import pytest
+
 from pypepper.common.config import config
 from pypepper.scheduler.job import Job
 from pypepper.scheduler.store import (
@@ -104,7 +105,8 @@ def test_load_config_does_not_configure_job_store(monkeypatch, tmp_path):
     import pypepper.common.config as config_mod
     import pypepper.scheduler.store as store_mod
 
-    src = open(config_mod.__file__).read()
+    with open(config_mod.__file__, encoding="utf-8") as fd:
+        src = fd.read()
     assert "from pypepper.scheduler.store" not in src
     assert "import pypepper.scheduler.store" not in src
 
@@ -350,9 +352,16 @@ def test_reload_after_setup_clears_when_non_memory_installed(tmp_path):
     cfg = _write_durable_cfg(tmp_path)
     try:
         config.load_config(str(cfg))
-        Job().save()
+        j1 = Job()
+        j1.save()
+        assert Job.get_saved(j1.id) is not None
+        assert config._deferred_durable_job_store_backend is None
+
         config.load_config(str(cfg))
-        Job().save()
+        j2 = Job()
+        j2.save()
+        assert Job.get_saved(j2.id) is not None
+        assert config._deferred_durable_job_store_backend is None
     finally:
         _restore_memory_config()
 

@@ -108,6 +108,12 @@ class SSESecurityManager:
         with self._rate_limit_lock:
             self._rate_limit_buckets.clear()
 
+    def reset(self) -> None:
+        """Reset rate-limit buckets, clock callable, and warning state (tests / process reset)."""
+        self.reset_rate_limits()
+        self._clock = time.monotonic
+        reset_auth_disabled_warning()
+
     def _validate_api_key(self, api_key: str | None) -> bool:
         """Validate API Key; returns True if valid."""
         if not isinstance(api_key, str) or not api_key:

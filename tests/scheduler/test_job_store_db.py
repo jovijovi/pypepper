@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from pypepper.scheduler import events
 from pypepper.scheduler.channel import Channel
 from pypepper.scheduler.executor import CallableExecutor
@@ -306,6 +307,18 @@ class _FailPutProxy(IJobStore):
     def clear(self) -> None:
         self._inner.clear()
 
+    def close(self) -> None:
+        close_fn = getattr(self._inner, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    def dispose(self) -> None:
+        dispose_fn = getattr(self._inner, "dispose", None)
+        if callable(dispose_fn):
+            dispose_fn()
+            return
+        self.close()
+
 
 @pytest.mark.parametrize(("backend", "uri"), _BACKENDS)
 def test_db_scheduled_put_failure_after_enqueue_keeps_job_on_channel(backend: str, uri: str):
@@ -332,6 +345,8 @@ def test_db_scheduled_put_failure_after_enqueue_keeps_job_on_channel(backend: st
         assert asyncio.run(chan.receive()) is job
     finally:
         manager.remove(channel_id)
+        inner.clear()
+        reset_job_store()
 
 
 @pytest.mark.parametrize(("backend", "uri"), _BACKENDS)

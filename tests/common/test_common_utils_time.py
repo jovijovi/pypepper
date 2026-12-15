@@ -1,4 +1,5 @@
 import re
+from datetime import UTC
 
 from pypepper.common.utils import time
 
@@ -6,31 +7,31 @@ from pypepper.common.utils import time
 def test_get_datetime():
     local = time.get_datetime()
     assert isinstance(local, str)
-    assert 'T' in local
-    shanghai = time.get_datetime('Asia/Shanghai')
+    assert "T" in local
+    shanghai = time.get_datetime("Asia/Shanghai")
     assert isinstance(shanghai, str)
-    utc = time.get_datetime('UTC')
+    utc = time.get_datetime("UTC")
     assert isinstance(utc, str)
-    assert '+00:00' in utc or 'Z' in utc or '+0000' in utc.replace(':', '')
+    assert "+00:00" in utc or "Z" in utc or "+0000" in utc.replace(":", "")
 
 
 def test_get_local_datetime():
     result = time.get_local_datetime()
     assert isinstance(result, str)
-    assert 'T' in result
+    assert "T" in result
 
 
 def test_get_utc_datetime():
     result = time.get_utc_datetime()
     assert isinstance(result, str)
-    assert 'T' in result
+    assert "T" in result
 
 
 def test_get_date():
     local = time.get_date()
     assert local is not None
-    assert re.match(r'\d{4}-\d{2}-\d{2}', str(local))
-    utc = time.get_date('UTC')
+    assert re.match(r"\d{4}-\d{2}-\d{2}", str(local))
+    utc = time.get_date("UTC")
     assert utc is not None
 
 
@@ -46,9 +47,9 @@ def test_get_unix_timestamp():
 
 
 def test_parse_unix_timestamp():
-    parsed = time.parse_unix_timestamp(1466097825, 'UTC')
+    parsed = time.parse_unix_timestamp(1466097825, "UTC")
     assert parsed is not None
-    assert '2016' in str(parsed)
+    assert "2016" in str(parsed)
 
 
 def test_sleep():
@@ -59,14 +60,13 @@ def test_sleep():
 
 
 def test_stdlib_time_formats_and_tz_variants():
-    from datetime import timezone
 
     iso_re = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$")
     assert iso_re.match(time.get_utc_datetime())
     assert iso_re.match(time.get_datetime("local"))
     assert iso_re.match(time.get_datetime(""))
     assert iso_re.match(time.get_datetime("Z"))
-    assert iso_re.match(time.get_datetime(timezone.utc))
+    assert iso_re.match(time.get_datetime(UTC))
 
     plus_eight = time.get_datetime("+08:00")
     assert iso_re.match(plus_eight)

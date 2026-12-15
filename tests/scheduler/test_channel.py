@@ -2,6 +2,7 @@ import asyncio
 import threading
 
 import pytest
+
 from pypepper.scheduler import channel
 from pypepper.scheduler.channel import Channel, manager
 
@@ -19,38 +20,41 @@ async def send(chan: Channel, num: int):
 
 @pytest.mark.asyncio
 async def receive(chan):
-    count = 0
+    received: list[object] = []
     while not chan.stop:
         value = await chan.receive()
-        print("Value=", value)
-        count += 1
-        if count == TOTAL_LENGTH:
-            print("Channel closed")
-            return
+        received.append(value)
+        if len(received) == TOTAL_LENGTH:
+            return received
+    return received
 
 
 async def fill(chan: Channel):
     for num in range(2):
         ret = await send(chan, num)
-        print(f"Send from {num} completed, ret={ret}")
-
-    print("Channel Length=", chan.length())
+        assert ret in ("ok", "full")
+    return chan.length()
 
 
 @pytest.mark.asyncio
 async def test_channel():
-    for i in range(2):
+    for _i in range(2):
         chan = channel.new()
-        await fill(chan)
-        await receive(chan)
-
-    print("Done")
+        enqueued = await fill(chan)
+        assert enqueued == TOTAL_LENGTH
+        items = await receive(chan)
+        assert len(items) == TOTAL_LENGTH
+        assert chan.length() == 0
 
 
 @pytest.mark.asyncio
 async def test_channel_full():
     chan = channel.new(1)
-    await fill(chan)
+    assert await chan.send("first") == "ok"
+    assert await chan.send("second") == "full"
+    assert chan.length() == 1
+    assert await chan.receive() == "first"
+    assert chan.length() == 0
 
 
 def test_channel_manager():

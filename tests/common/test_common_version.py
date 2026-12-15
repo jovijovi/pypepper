@@ -19,7 +19,7 @@ def test_package_version_matches_pyproject():
     data = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))
     expected = data["project"]["version"]
     assert pypepper.__version__ == expected
-    assert pypepper._FALLBACK_VERSION == expected
+    assert expected == pypepper._FALLBACK_VERSION
     assert any("tzdata" in dep and "win32" in dep for dep in data["project"]["dependencies"])
 
 

@@ -48,7 +48,7 @@ def with_context(ctx: IContext) -> Callable[[IOptions], Any]:
     :return: init context function
     """
 
-    def f(opts: IOptions):
+    def f(opts: IOptions) -> None:
         opts.context = ctx
 
     return f
@@ -61,7 +61,7 @@ def with_dryrun(is_dryrun: bool) -> Callable[[IOptions], Any]:
     :return: init dryrun function
     """
 
-    def f(opts: IOptions):
+    def f(opts: IOptions) -> None:
         opts.dryrun = is_dryrun
 
     return f

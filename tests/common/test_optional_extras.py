@@ -38,7 +38,7 @@ def test_lazy_packages_raise_attribute_error_and_actionable_import_error(monkeyp
 
     for pkg in (tracing_pkg, helper_pkg, db_pkg, net_pkg, http_pkg, sse_pkg):
         with pytest.raises(AttributeError):
-            getattr(pkg, "_does_not_exist_attr_")
+            _ = pkg._does_not_exist_attr_
 
     def _boom(_name: str):
         raise ModuleNotFoundError("No module named 'dep'", name="dep")
@@ -98,3 +98,108 @@ def test_tracing_otlp_missing_exporter_raises_import_error(monkeypatch):
         tracing_setup.setup_from_config(
             SimpleNamespace(tracing=SimpleNamespace(enabled=True, console=False, otlp=SimpleNamespace(enabled=True)))
         )
+
+
+def test_lazy_exports_cache_dir_and_do_not_mask_internal_errors(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    pkg_name = "pypepper._test_lazy_pkg_tmp"
+    pkg = ModuleType(pkg_name)
+    exports = {"cached_json": _optional.LazyExport("json", "all")}
+    pkg.__getattr__ = _optional.make_lazy_getattr(pkg_name, exports)  # type: ignore[attr-defined]
+    pkg.__dir__ = _optional.make_lazy_dir(pkg_name, exports)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, pkg_name, pkg)
+
+    assert "cached_json" in dir(pkg)
+
+    import_calls = 0
+    real_import = importlib.import_module
+
+    def _counting_import(name: str):
+        nonlocal import_calls
+        import_calls += 1
+        return real_import(name)
+
+    monkeypatch.setattr(importlib, "import_module", _counting_import)
+    assert pkg.cached_json is real_import("json")
+    import_calls = 0
+    assert "cached_json" in pkg.__dict__
+    assert pkg.cached_json.dumps({"ok": True}) == '{"ok": true}'
+    assert import_calls == 0
+
+    def _internal_boom(_name: str):
+        raise ModuleNotFoundError("No module named 'pypepper.missing_internal'", name="pypepper.missing_internal")
+
+    monkeypatch.setattr(importlib, "import_module", _internal_boom)
+    with pytest.raises(ModuleNotFoundError, match="pypepper.missing_internal"):
+        _optional.load_optional_module("pypepper.helper.db.mysql", "sql")
+
+    def _core_boom(_name: str):
+        raise ModuleNotFoundError("No module named 'yaml'", name="yaml")
+
+    monkeypatch.setattr(importlib, "import_module", _core_boom)
+    with pytest.raises(ModuleNotFoundError, match="yaml"):
+        _optional.load_optional_module("pypepper.helper.db.mysql", "sql")
+
+    def _direct_optional_boom(_name: str):
+        raise ModuleNotFoundError(
+            "No module named 'opentelemetry.exporter.otlp.proto.http.trace_exporter'",
+            name="opentelemetry.exporter.otlp.proto.http.trace_exporter",
+        )
+
+    monkeypatch.setattr(importlib, "import_module", _direct_optional_boom)
+    with pytest.raises(ImportError, match="otel") as exc_info:
+        _optional.load_optional_module(
+            "opentelemetry.exporter.otlp.proto.http.trace_exporter",
+            "otel",
+        )
+    assert type(exc_info.value) is ImportError
+
+
+def _run_mypy_snippet(empty_cfg, body: str) -> tuple[str, str, int]:
+    from mypy import api
+
+    preamble = (
+        "import pypepper.helper as h\n"
+        "import pypepper.helper.db as db\n"
+        "import pypepper.network as net\n"
+        "import pypepper.network.http as http\n"
+        "import pypepper.network.http.sse as sse\n"
+        "import pypepper.common.tracing as tr\n"
+    )
+    return api.run(
+        [
+            "--config-file",
+            str(empty_cfg),
+            "--show-error-codes",
+            "--follow-imports=silent",
+            "-c",
+            preamble + body,
+        ]
+    )
+
+
+def test_pep562_packages_reject_unknown_attributes_in_mypy(tmp_path):
+    empty_cfg = tmp_path / "mypy.ini"
+    empty_cfg.write_text("[mypy]\n", encoding="utf-8")
+
+    bad_out, bad_err, bad_rc = _run_mypy_snippet(
+        empty_cfg,
+        (
+            "_ = h.totally_fake_attribute_xyz\n"
+            "_ = db.totally_fake_attribute_xyz\n"
+            "_ = net.totally_fake_attribute_xyz\n"
+            "_ = http.totally_fake_attribute_xyz\n"
+            "_ = sse.totally_fake_attribute_xyz\n"
+            "_ = tr.totally_fake_attribute_xyz\n"
+        ),
+    )
+    assert bad_rc == 1, bad_err
+    assert bad_out.count("attr-defined") == 6
+
+    ok_out, ok_err, ok_rc = _run_mypy_snippet(
+        empty_cfg,
+        "_ = (h.mysql, db.postgres, net.server, http.server, sse.SSEEvent, tr.TracingMiddleware)\n",
+    )
+    assert ok_rc == 0, ok_out or ok_err

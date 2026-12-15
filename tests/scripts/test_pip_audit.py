@@ -49,9 +49,7 @@ def test_strip_environment_markers(tmp_path):
     src = tmp_path / "export.txt"
     dest = tmp_path / "stripped.txt"
     src.write_text(
-        "tomli==2.4.0 ; python_full_version < '3.11'\n"
-        "    # via coverage\n"
-        "starlette==1.6.0\n",
+        "tomli==2.4.0 ; python_full_version < '3.11'\n    # via coverage\nstarlette==1.6.0\n",
         encoding="utf-8",
     )
     checker._strip_environment_markers(src, dest)

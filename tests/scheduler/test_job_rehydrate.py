@@ -7,6 +7,7 @@ from dataclasses import replace
 from threading import Event
 
 import pytest
+
 from pypepper.fsm.fsm import State
 from pypepper.scheduler import events
 from pypepper.scheduler.channel import Channel, manager

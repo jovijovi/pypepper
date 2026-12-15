@@ -211,13 +211,16 @@ def handle_signals() -> None:
 
 
 def reset_shutdown_state() -> None:
-    """Reset shutdown state, hooks, and restored signal handlers (tests)."""
-    global _hooks_executed, _last_signal, _shutting_down
+    """Reset shutdown state, hooks, atexit registration, and restored signal handlers (tests)."""
+    global _atexit_registered, _hooks_executed, _last_signal, _shutting_down
     for sig, prev in list(_previous_handlers.items()):
         with contextlib.suppress(ValueError):
             signal.signal(sig, prev)
             _previous_handlers.pop(sig, None)
     with _hooks_lock:
+        if _atexit_registered:
+            atexit.unregister(run_shutdown_hooks)
+            _atexit_registered = False
         _shutdown_hooks.clear()
         _hooks_executed = False
         _last_signal = None

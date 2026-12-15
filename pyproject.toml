@@ -127,90 +127,22 @@ known-first-party = ["pypepper"]
 
 [tool.ruff.lint.per-file-ignores]
 "pypepper/**/__init__.py" = ["F401"]
+"tests/**/*.py" = ["S101"]
 
 [tool.mypy]
 python_version = "3.11"
 files = ["pypepper"]
 warn_unused_ignores = true
 check_untyped_defs = true
+disallow_untyped_defs = true
+warn_return_any = true
 no_implicit_optional = true
 ignore_missing_imports = false
 show_error_codes = true
 
 [[tool.mypy.overrides]]
 module = [
-    "box",
-    "box.*",
     "mongoengine",
     "mongoengine.*",
-    "cachetools",
-    "cachetools.*",
-    "loguru",
-    "loguru.*",
 ]
 ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = [
-    "pypepper.event",
-    "pypepper.event.*",
-    "pypepper.fsm",
-    "pypepper.fsm.*",
-    "pypepper.common.utils.time",
-    "pypepper.common.utils.uuid",
-    "pypepper.common.utils.retry",
-    "pypepper.common.system",
-]
-disallow_untyped_defs = true
-warn_return_any = true
-
-[[tool.mypy.overrides]]
-module = [
-    "pypepper.common.security.crypto",
-    "pypepper.common.security.crypto.*",
-]
-disallow_untyped_defs = true
-warn_return_any = true
-
-[[tool.mypy.overrides]]
-module = [
-    "pypepper.network.http.server",
-    "pypepper.network.http.interfaces",
-    "pypepper.network.http.handlers",
-    "pypepper.network.http.handlers.*",
-    "pypepper.network.http.sse.connection",
-    "pypepper.network.http.sse.stream",
-    "pypepper.network.http.sse.handlers",
-    "pypepper.network.http.sse.interfaces",
-    "pypepper.network.http.sse.security",
-    "pypepper.network.http.sse.event",
-    "pypepper.network.http.response",
-]
-disallow_untyped_defs = true
-warn_return_any = true
-
-[[tool.mypy.overrides]]
-module = [
-    "pypepper.scheduler.task",
-    "pypepper.scheduler.job",
-    "pypepper.scheduler.worker",
-    "pypepper.scheduler.workflow",
-    "pypepper.scheduler.status",
-    "pypepper.scheduler.tag",
-    "pypepper.scheduler.events",
-    "pypepper.scheduler.base",
-    "pypepper.scheduler.channel",
-    "pypepper.scheduler.executor",
-    "pypepper.scheduler.store",
-    "pypepper.scheduler.store.*",
-]
-disallow_untyped_defs = true
-warn_return_any = true
-
-[[tool.mypy.overrides]]
-module = [
-    "pypepper.helper.db",
-    "pypepper.helper.db.*",
-]
-disallow_untyped_defs = true
-warn_return_any = true

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import os.path
 from threading import RLock
-from typing import Any
+from typing import Any, cast
 
 import yaml
 from box import Box
@@ -121,6 +121,12 @@ class Config:
         self._setting: Any = None
         self._deferred_durable_job_store_backend: str | None = None
 
+    def reset(self) -> None:
+        """Clear loaded YAML settings and deferred backend state."""
+        with self._lock:
+            self._setting = None
+            self._deferred_durable_job_store_backend = None
+
     def _get_parser(self, **parser_kwargs: Any) -> argparse.ArgumentParser:
         parser = argparse.ArgumentParser(**parser_kwargs)
         parser.add_argument(
@@ -221,8 +227,10 @@ class Config:
         )
 
     def get_yml_config(self) -> YmlConfig:
+        """Return the active loaded YAML configuration tree."""
         with self._lock:
-            return self._setting
+            # Runtime holds a populated Box after load_config(), else None.
+            return cast(YmlConfig, self._setting)
 
 
 config = Config()

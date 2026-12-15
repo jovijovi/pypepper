@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from pymongo.errors import DuplicateKeyError
+
 from pypepper.scheduler.status import Status
 from pypepper.scheduler.store.interfaces import JobRecord
 from pypepper.scheduler.store.mongodb import MongoJobStore
