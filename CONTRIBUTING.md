@@ -50,8 +50,8 @@ make docs-serve      # local preview
 
 PyPepper uses a three-branch workflow:
 
-- `dev`: active integration branch — feature/fix PRs and Dependabot updates target `dev`.
-- `dev-ci`: pre-release verification branch — `push` / `pull_request` triggers the full CI pipeline (`.github/workflows/test.yaml`: lint, mutable class-attr check, strict docs build, `pip-audit`, core-only install smoke, Python 3.11–3.14 devenv matrix, and Docker smoke check).
+- `dev`: active integration branch — feature/fix PRs and Dependabot updates target `dev`; `push` / `pull_request` triggers `.github/workflows/test.yaml`.
+- `dev-ci`: pre-release verification branch — promotes verified `dev` changes and triggers `.github/workflows/test.yaml` (lint, mutable class-attr check, strict docs build, `pip-audit`, core-only install smoke, Python 3.11–3.14 devenv matrix, and Docker smoke check).
 - `main`: protected release branch promoted from verified `dev-ci` — publishes docs (`.github/workflows/docs.yml`) and hosts `v*` release tags (`.github/workflows/publish.yml`).
 
 ## Pull requests

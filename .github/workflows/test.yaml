@@ -2,16 +2,16 @@ name: Test
 
 on:
   push:
-    branches: [ dev-ci, main ]
+    branches: [ dev, dev-ci, main ]
   pull_request:
-    branches: [ dev-ci, main ]
+    branches: [ dev, dev-ci, main ]
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -19,7 +19,7 @@ jobs:
     name: Lint and docs
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python and uv environment
         id: setup-env
@@ -55,7 +55,7 @@ jobs:
     name: Python ${{ matrix.python }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python and uv environment
         uses: ./.github/actions/setup-uv-env
@@ -98,7 +98,7 @@ jobs:
         run: docker compose -f ./devenv/ci.yaml down
 
       - name: Upload coverage profile
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           files: coverage.xml
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -108,33 +108,49 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     name: Docker smoke
+    env:
+      SMOKE_NAME: pypepper-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+      SMOKE_IMAGE: pypepper:ci-smoke-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Build Docker image
-        run: docker build -f ./docker/Dockerfile -t pypepper:ci-smoke .
+        run: docker build -f ./docker/Dockerfile -t "${SMOKE_IMAGE}" .
 
       - name: Smoke test runtime venv and /health
         run: |
           set -euo pipefail
-          docker run --rm --entrypoint /opt/app/.venv/bin/uvicorn pypepper:ci-smoke --version
-          docker run -d --name pypepper-smoke -p 127.0.0.1:55550:55550 pypepper:ci-smoke
+          docker run --rm --entrypoint /opt/app/.venv/bin/uvicorn "${SMOKE_IMAGE}" --version
+          docker run -d --name "${SMOKE_NAME}" -p 127.0.0.1::55550 --health-interval=2s --health-start-period=1s "${SMOKE_IMAGE}"
+          listen_addr="$(docker port "${SMOKE_NAME}" 55550/tcp 2>/dev/null | head -n1 || true)"
+          if [ -z "${listen_addr}" ]; then
+            echo "Failed to resolve mapped smoke container port"
+            docker inspect "${SMOKE_NAME}" || true
+            docker logs "${SMOKE_NAME}" || true
+            exit 1
+          fi
           ok=0
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:55550/health; then
+            running="$(docker inspect --format '{{.State.Running}}' "${SMOKE_NAME}" 2>/dev/null || true)"
+            health_status="$(docker inspect --format '{{.State.Health.Status}}' "${SMOKE_NAME}" 2>/dev/null || true)"
+            if [ "${health_status}" = "healthy" ] && curl -fsS --max-time 3 "http://${listen_addr}/health"; then
               ok=1
+              break
+            fi
+            if [ "${running}" != "true" ] || [ "${health_status}" = "unhealthy" ]; then
               break
             fi
             sleep 1
           done
           if [ "$ok" != 1 ]; then
-            docker logs pypepper-smoke || true
+            docker inspect "${SMOKE_NAME}" || true
+            docker logs "${SMOKE_NAME}" || true
             exit 1
           fi
 
       - name: Cleanup Docker smoke resources
         if: always()
         run: |
-          docker rm -f pypepper-smoke >/dev/null 2>&1 || true
-          docker rmi -f pypepper:ci-smoke >/dev/null 2>&1 || true
+          docker rm -f "${SMOKE_NAME}" >/dev/null 2>&1 || true
+          docker rmi -f "${SMOKE_IMAGE}" >/dev/null 2>&1 || true
