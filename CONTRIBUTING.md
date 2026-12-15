@@ -46,9 +46,17 @@ make docs            # mkdocs build --strict
 make docs-serve      # local preview
 ```
 
+## Branching model
+
+PyPepper uses a three-branch workflow:
+
+- `dev`: active integration branch — feature/fix PRs and Dependabot updates target `dev`.
+- `dev-ci`: pre-release verification branch — `push` / `pull_request` triggers the full CI pipeline (`.github/workflows/test.yaml`: lint, mutable class-attr check, strict docs build, `pip-audit`, core-only install smoke, Python 3.11–3.14 devenv matrix, and Docker smoke check).
+- `main`: protected release branch promoted from verified `dev-ci` — publishes docs (`.github/workflows/docs.yml`) and hosts `v*` release tags (`.github/workflows/publish.yml`).
+
 ## Pull requests
 
-1. Branch from `main` (for example `feat/...` or `fix/...`).
+1. Branch from `dev` (for example `feat/...` or `fix/...`).
 2. Keep the change focused; match existing package layout under `pypepper/` and
    mirrored tests under `tests/`.
 3. Commit messages must follow

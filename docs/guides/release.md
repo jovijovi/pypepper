@@ -26,7 +26,7 @@ No long-lived API token is stored in the repository. A local `.pypirc` (gitignor
 ## Release checklist
 
 1. Bump `version` in `pyproject.toml` and `_FALLBACK_VERSION` in `pypepper/__init__.py`, then run `uv lock` to refresh `uv.lock`.
-2. Update [`CHANGELOG.md`](https://github.com/jovijovi/pypepper/blob/main/CHANGELOG.md) and merge to `main`.
+2. Update [`CHANGELOG.md`](https://github.com/jovijovi/pypepper/blob/main/CHANGELOG.md) and promote verified changes along the three-branch flow (`dev` → `dev-ci` CI gate → `main`).
 3. On the release commit (usually `main` tip):
 
 ```shell

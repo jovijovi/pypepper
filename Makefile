@@ -17,10 +17,11 @@ ACTIVE_VENV=$(if $(and $(VIRTUAL_ENV),$(wildcard $(VIRTUAL_ENV)/bin/python)),$(p
 BIN_PREFIX=$(if $(ACTIVE_VENV),$(ACTIVE_VENV)/bin/,)
 PYTHON=$(if $(ACTIVE_VENV),$(ACTIVE_VENV)/bin/python,python3)
 
+DOCKER_BRANCH:=$(shell printf '%s' "$(GIT_BRANCH)" | tr -cs 'A-Za-z0-9_.-' '-' | sed 's/^[.-]*//;s/[.-]*$$//')
 VERSION=$(GIT_BRANCH).$(GIT_COMMIT)
 COMMIT_TIME=$(shell git show -s --format=%cd $(GIT_COMMIT) --date=format:"%Y%m%d%H%M")
 BUILD_TIME=$(shell date -u '+%Y%m%d%H%M')
-APP_TAG=$(VERSION).$(BUILD_TIME)
+APP_TAG=$(or $(DOCKER_BRANCH),head).$(GIT_COMMIT).$(BUILD_TIME)
 VERSION_INFO='{"version":"$(VERSION)","gitCommit":"$(GIT_COMMIT)","commitTime":"$(COMMIT_TIME)","buildTime":"$(BUILD_TIME)","pythonVersion":"$(PYTHON_VER)"}'
 
 
@@ -67,22 +68,24 @@ build: build-prepare
 
 docker:
 	@echo "[BUILD] Building docker image..."
-	@echo $(VERSION_INFO) > $(PROJECT_DIR)/git.json
-	docker buildx build \
+	@printf '%s\n' $(VERSION_INFO) > $(PROJECT_DIR)/git.json
+	@rc=0; docker buildx build \
 	  --pull \
 	  --load \
 	  --force-rm \
 	  -f $(DOCKER_FILE) \
-	  -t $(APP_NAME):$(APP_TAG) .
+	  -t $(APP_NAME):$(APP_TAG) . || rc=$$?; \
+	  rm -f $(PROJECT_DIR)/git.json; \
+	  exit $$rc
 	docker tag $(APP_NAME):$(APP_TAG) $(APP_NAME):latest
-	docker images|grep $(APP_NAME)
+	docker images --filter "reference=$(APP_NAME)"
 	@echo "[BUILD] The Docker image has been built."
 
 clean:
 	@echo "[BUILD] Cleaning..."
-	rm -rf ./dist/
-	rm -rf .pytest_cache
-	rm -rf .coverage
+	rm -rf ./dist/ ./site/
+	rm -f ./git.json ./coverage.xml
+	rm -rf .pytest_cache .coverage
 	@echo "[BUILD] Cleaned"
 
 publish-test: clean

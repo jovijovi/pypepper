@@ -14,8 +14,10 @@ FROM python:3.13.18-slim-trixie AS builder
 
 COPY --from=uvbin /uv /uvx /bin/
 
+# Build .venv directly at its runtime location /opt/app/.venv so shebangs remain valid.
 ENV UV_LINK_MODE=copy \
-    UV_NO_DEV=1
+    UV_NO_DEV=1 \
+    UV_PROJECT_ENVIRONMENT=/opt/app/.venv
 
 WORKDIR /opt/app_src
 
@@ -32,7 +34,7 @@ COPY scripts /opt/app_src/scripts
 # COPY matches even when git.json is absent in plain `docker build`.
 COPY pyproject.toml git.jso[n] /opt/app_src/
 
-RUN python ./scripts/build.py
+RUN /opt/app/.venv/bin/python ./scripts/build.py
 
 
 # ---------- STAGE: runtime ----------
@@ -47,11 +49,17 @@ ENV VIRTUAL_ENV=/opt/app/.venv \
     PATH="/opt/app/.venv/bin:${PATH}" \
     PYTHONPATH="/opt/app"
 
+COPY --from=builder --chown=appuser:appuser /opt/app/.venv /opt/app/.venv
 COPY --from=builder --chown=appuser:appuser /opt/app_src/dist /opt/app
 
 WORKDIR /opt/app
 
 USER appuser
+
+EXPOSE 55550
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/opt/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:55550/health', timeout=3).read()"]
 
 ENTRYPOINT ["/opt/app/.venv/bin/python"]
 CMD ["example/server/app.py", "--config", "./conf/app.config.yaml"]

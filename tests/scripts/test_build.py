@@ -55,3 +55,38 @@ def test_build_dist_copies_and_cleans_optional_git_json_and_venv(tmp_path):
     builder.build_dist(tmp_path)
     assert not (dist / "git.json").exists()
     assert not (dist / ".venv").exists()
+
+
+def test_build_dist_preserves_symlinks_in_venv(tmp_path):
+    builder = _load_build()
+    _seed_tree(tmp_path)
+    bin_dir = tmp_path / ".venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    target = bin_dir / "python3.13"
+    target.write_text("#!/bin/sh\n", encoding="utf-8")
+    link = bin_dir / "python"
+    link.symlink_to("python3.13")
+
+    dist = builder.build_dist(tmp_path)
+    copied_link = dist / ".venv" / "bin" / "python"
+    assert copied_link.is_symlink()
+    assert copied_link.readlink() == Path("python3.13")
+
+
+def test_build_dist_cleans_broken_symlinks_files_and_preserves_runtime_symlinks(tmp_path):
+    builder = _load_build()
+    _seed_tree(tmp_path)
+    (tmp_path / "conf" / "app.link").symlink_to("app.config.yaml")
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    # Pre-seed stale file / broken symlinks where directories or files will be placed.
+    (dist / "conf").write_text("stale-file", encoding="utf-8")
+    (dist / ".venv").symlink_to(tmp_path / "nonexistent-venv")
+    (dist / "git.json").symlink_to(tmp_path / "nonexistent-git-json")
+
+    built = builder.build_dist(tmp_path)
+    assert (built / "conf" / "app.config.yaml").is_file()
+    assert (built / "conf" / "app.link").is_symlink()
+    assert not (built / ".venv").exists() and not (built / ".venv").is_symlink()
+    assert not (built / "git.json").exists() and not (built / "git.json").is_symlink()

@@ -103,3 +103,38 @@ jobs:
           files: coverage.xml
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
+
+  docker:
+    needs: lint
+    runs-on: ubuntu-latest
+    name: Docker smoke
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build Docker image
+        run: docker build -f ./docker/Dockerfile -t pypepper:ci-smoke .
+
+      - name: Smoke test runtime venv and /health
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /opt/app/.venv/bin/uvicorn pypepper:ci-smoke --version
+          docker run -d --name pypepper-smoke -p 127.0.0.1:55550:55550 pypepper:ci-smoke
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:55550/health; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ok" != 1 ]; then
+            docker logs pypepper-smoke || true
+            exit 1
+          fi
+
+      - name: Cleanup Docker smoke resources
+        if: always()
+        run: |
+          docker rm -f pypepper-smoke >/dev/null 2>&1 || true
+          docker rmi -f pypepper:ci-smoke >/dev/null 2>&1 || true

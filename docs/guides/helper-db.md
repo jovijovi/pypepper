@@ -61,6 +61,7 @@ cfg = mongodb.Config(
     username="test",
     password="test",
     db="test",
+    auth_source="test",
 )
 mongodb.connect(cfg)
 mongodb.close()  # disconnects only PyPepper's configured alias ("default")
@@ -75,7 +76,10 @@ URI (`pool_pre_ping=True`) instead of leaking engines; call `close(conn)` to clo
 connection or `dispose()` to dispose cached pools explicitly. `mongodb.connect(cfg)`
 forwards `cfg.uuid_representation` (and optional `cfg.alias`, defaulting to
 `"default"`) to `mongoengine`, and `mongodb.close(alias=...)` disconnects only that
-target alias without affecting `MongoJobStore` connections.
+target alias without affecting `MongoJobStore` connections. When connecting via
+discrete fields against a user created in `db` (such as `devenv`'s `"test"` user),
+pass `auth_source="test"` because `Config.auth_source` defaults to `"admin"`
+(or pass `uri="mongodb://test:test@localhost:27017/test"`).
 
 !!! tip
     Prefer environment-specific secrets outside the repo. The devenv passwords are for local/CI only.
