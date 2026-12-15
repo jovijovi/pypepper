@@ -18,8 +18,11 @@ evt.sign(private_pem, "sha256")
 assert evt.verify(public_pem, "sha256")
 raw_json = evt.marshal()
 restored = event_mod.unmarshal(raw_json)
+assert restored == evt
 assert restored.verify(public_pem, "sha256")
 ```
+
+Calling `evt.add_payload(..., hash_alg=None)` resets `payload.digest` to `None` so stale hashes never carry over. `unmarshal` / `Event.unmarshal` enforce a bounded JSON input limit (`max_bytes=DEFAULT_MAX_EVENT_BYTES`, 1 MiB by default; pass `max_bytes=None` to opt out). `Event`, `Data`, `Header`, and `Payload` implement value equality (`==`) while keeping slot-only storage (`__slots__`).
 
 !!! note
     Signatures use canonical JSON. Older pickle-based signatures will not verify.
@@ -59,7 +62,7 @@ assert machine.current().value == "done"
 
 ### Rollback
 
-If a transition handler or caller handler raises, the previous state is restored and the error is returned on `Response.error`.
+If a transition handler or caller handler raises an `Exception`, the previous state is restored and the error is returned on `Response.error`. Non-`Exception` `BaseException`s (`asyncio.CancelledError`, `KeyboardInterrupt`, `SystemExit`) also roll back to the previous state and then re-raise. `State` implements value equality (`==`) and hashing so duplicate state instances deduplicate cleanly.
 
 ```python
 def boom():

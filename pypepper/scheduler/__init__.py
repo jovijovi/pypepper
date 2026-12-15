@@ -22,7 +22,7 @@ from .store import (
 )
 from .task import Task
 from .worker import Worker
-from .workflow import Workflow
+from .workflow import Workflow, shutdown_soft_timeout_pool
 
 __all__ = [
     "Channel",
@@ -46,4 +46,5 @@ __all__ = [
     "manager",
     "reset_job_store",
     "setup_from_config",
+    "shutdown_soft_timeout_pool",
 ]

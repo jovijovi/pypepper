@@ -19,6 +19,17 @@ class State(IState):
     def __init__(self, value: str) -> None:
         self.value = value
 
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, IState):
+            return self.value == other.value
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash((IState, self.value))
+
+    def __repr__(self) -> str:
+        return f"State({self.value!r})"
+
 
 class Transition(ITransition):
     """
@@ -123,6 +134,29 @@ class FSM(IFSM):
         """Build an immutable tuple key for registered events."""
         return (event.data.flow, event.data.name)
 
+    def _run_handler_with_rollback(
+        self,
+        prev: IState,
+        fn: Callable[..., Any],
+        ctx: Any | None,
+        *,
+        event_handler_result: Any | None = None,
+    ) -> tuple[Any | None, Response | None]:
+        """Execute a handler, rolling back ``_current`` on any exception or BaseException."""
+        try:
+            result = fn(ctx) if ctx is not None else fn()
+            return result, None
+        except Exception as e:
+            self._current = prev
+            return None, Response(
+                state=self._current,
+                error=e,
+                event_handler_result=event_handler_result,
+            )
+        except BaseException:
+            self._current = prev
+            raise
+
     def _transition(
         self,
         event: IEvent,
@@ -154,28 +188,20 @@ class FSM(IFSM):
 
         event_handler_result: Any | None = None
         if target.handler:
-            try:
-                event_handler_result = (
-                    target.handler(target.context) if target.context is not None else target.handler()
-                )
-            except Exception as e:
-                self._current = prev
-                return Response(
-                    state=self._current,
-                    error=e,
-                )
+            event_handler_result, err_resp = self._run_handler_with_rollback(prev, target.handler, target.context)
+            if err_resp is not None:
+                return err_resp
 
         transition_result: Any | None = None
         if handler:
-            try:
-                transition_result = handler(context) if context is not None else handler()
-            except Exception as e:
-                self._current = prev
-                return Response(
-                    state=self._current,
-                    error=e,
-                    event_handler_result=event_handler_result,
-                )
+            transition_result, err_resp = self._run_handler_with_rollback(
+                prev,
+                handler,
+                context,
+                event_handler_result=event_handler_result,
+            )
+            if err_resp is not None:
+                return err_resp
 
         return Response(
             state=self._current,

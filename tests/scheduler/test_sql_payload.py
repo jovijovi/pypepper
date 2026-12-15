@@ -92,14 +92,34 @@ def test_ensure_schema_migrates_legacy_index_without_polluting_metadata():
 
     insp = inspect(legacy_engine)
     assert "payload" in {c["name"] for c in insp.get_columns(sql_mod.TABLE_NAME)}
-    assert sql_mod.CHANNEL_INDEX_NAME in {idx["name"] for idx in insp.get_indexes(sql_mod.TABLE_NAME)}
+    idx_names = {idx["name"] for idx in insp.get_indexes(sql_mod.TABLE_NAME)}
+    assert sql_mod.CHANNEL_INDEX_NAME in idx_names
+    assert sql_mod.LIST_INDEX_NAME in idx_names
 
     # A fresh engine created afterwards in the same process must not hit duplicate-index errors.
     fresh_engine = create_engine("sqlite:///:memory:")
     sql_mod._ensure_schema(fresh_engine)
-    assert sql_mod.CHANNEL_INDEX_NAME in {idx["name"] for idx in inspect(fresh_engine).get_indexes(sql_mod.TABLE_NAME)}
+    fresh_idx_names = {idx["name"] for idx in inspect(fresh_engine).get_indexes(sql_mod.TABLE_NAME)}
+    assert sql_mod.CHANNEL_INDEX_NAME in fresh_idx_names
+    assert sql_mod.LIST_INDEX_NAME in fresh_idx_names
     legacy_engine.dispose()
     fresh_engine.dispose()
+
+
+def test_sql_job_store_ensure_schema_false_skips_ddl_and_uses_mysql_longtext(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.dialects import mysql as mysql_dialect
+
+    engine = create_engine("sqlite:///:memory:")
+    monkeypatch.setattr(sql_mod, "_engine_from_config", lambda backend, **kw: engine)
+    ensure_calls: list[object] = []
+    monkeypatch.setattr(sql_mod, "_ensure_schema", lambda eng: ensure_calls.append(eng))
+
+    store = sql_mod.SqlJobStore("mysql", uri="sqlite:///:memory:", ensure_schema=False)
+    assert ensure_calls == []
+    compiled_mysql = sql_mod.scheduler_jobs.c.payload.type.compile(dialect=mysql_dialect.dialect())
+    assert compiled_mysql.upper() == "LONGTEXT"
+    store.close()
 
 
 def test_sql_job_store_dispose_close_and_context_manager(monkeypatch):

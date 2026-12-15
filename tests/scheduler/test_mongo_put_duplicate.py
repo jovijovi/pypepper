@@ -119,10 +119,17 @@ def test_mongo_init_forwards_uuid_representation_and_caches_collection(monkeypat
     monkeypatch.setattr("pypepper.scheduler.store.mongodb.get_db", lambda alias: fake_db)
 
     store = MongoJobStore(uri="mongodb://u:p@localhost:27017/db", alias="custom-a", uuid_representation="pythonLegacy")
-    assert store._get_collection() is fake_col
-    assert store._get_collection() is fake_col
-    assert captured[-1]["uuidRepresentation"] == "pythonLegacy"
-    assert captured[-1]["alias"] == "custom-a"
+    try:
+        assert store._get_collection() is fake_col
+        assert store._get_collection() is fake_col
+        fake_col.create_index.assert_called_once_with(
+            [("channel_id", 1), ("created", 1), ("_id", 1)],
+            name="idx_scheduler_jobs_channel_created_id",
+        )
+        assert captured[-1]["uuidRepresentation"] == "pythonLegacy"
+        assert captured[-1]["alias"] == "custom-a"
+    finally:
+        store.close()
 
 
 def test_mongo_store_concurrent_aliases_are_isolated():

@@ -714,3 +714,26 @@ def test_workflow_skips_task_when_already_cancelled():
     wf_inst.add_task(task)
     assert wf_inst.run() == [None]
     assert ran == []
+
+
+def test_soft_timeout_pool_uses_daemon_threads_and_shutdown_clears_ref():
+    from pypepper.scheduler import shutdown_soft_timeout_pool
+    from pypepper.scheduler import workflow as wf
+
+    assert shutdown_soft_timeout_pool is wf.shutdown_soft_timeout_pool
+    wf.shutdown_soft_timeout_pool()
+    pool = wf._soft_timeout_pool()
+    try:
+        fut = pool.submit(lambda: threading.current_thread().daemon)
+        assert fut.result(timeout=5) is True
+        assert pool._daemon_threads and all(t.daemon for t in pool._daemon_threads)
+    finally:
+        wf.shutdown_soft_timeout_pool()
+
+    with pytest.raises(RuntimeError, match="shutdown"):
+        pool.submit(lambda: None)
+
+    assert wf._soft_timeout_pool_ref is None
+    recreated = wf._soft_timeout_pool()
+    assert recreated is not pool
+    wf.shutdown_soft_timeout_pool()

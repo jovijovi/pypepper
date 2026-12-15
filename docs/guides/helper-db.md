@@ -26,10 +26,11 @@ cfg = mysql.Config(
     port=3306,
     username="root",
     password="example",
-    db="test",
+    db="mock_pypepper",
 )
 conn = mysql.connect(cfg)
 assert mysql.ping(conn)
+mysql.close(conn)  # or mysql.dispose() to dispose pooled engines
 ```
 
 ## PostgreSQL
@@ -42,10 +43,11 @@ cfg = postgres.Config(
     port=5432,
     username="postgres",
     password="example",
-    db="test",
+    db="mock_pypepper",
 )
 conn = postgres.connect(cfg)
 assert postgres.ping(conn)
+postgres.close(conn)  # or postgres.dispose() to dispose pooled engines
 ```
 
 ## MongoDB
@@ -61,14 +63,19 @@ cfg = mongodb.Config(
     db="test",
 )
 mongodb.connect(cfg)
-mongodb.close()
+mongodb.close()  # disconnects only PyPepper's configured alias ("default")
 ```
 
 Without `uri`, `connect` requires `username`, `password`, `host`, and `db` (same
 rule as the SQL/Mongo job stores) and raises `ValueError` if they are missing.
-`mysql.ping(conn)` and `postgres.ping(conn)` execute a real `SELECT 1` health check
-(returning `False` when closed or disconnected). `mongodb.connect(cfg)` forwards
-`cfg.uuid_representation` to `mongoengine`.
+`mysql.ping(conn)` and `postgres.ping(conn)` execute a `SELECT 1` health check, close
+the result cursor cleanly, and return `False` when closed or disconnected. Repeated
+`mysql.connect(cfg)` / `postgres.connect(cfg)` calls reuse a pooled `Engine` keyed by
+URI (`pool_pre_ping=True`) instead of leaking engines; call `close(conn)` to close a
+connection or `dispose()` to dispose cached pools explicitly. `mongodb.connect(cfg)`
+forwards `cfg.uuid_representation` (and optional `cfg.alias`, defaulting to
+`"default"`) to `mongoengine`, and `mongodb.close(alias=...)` disconnects only that
+target alias without affecting `MongoJobStore` connections.
 
 !!! tip
     Prefer environment-specific secrets outside the repo. The devenv passwords are for local/CI only.

@@ -14,12 +14,33 @@ Backend = Literal["memory", "postgres", "mysql", "mongodb"]
 _VALID_BACKENDS: frozenset[str] = frozenset({"memory", "postgres", "mysql", "mongodb"})
 
 _job_store: IJobStore = InMemoryJobStore()
+_store_lock = Lock()
 _mismatch_warned = False
 _mismatch_warn_lock = Lock()
 
 
 def get_job_store() -> IJobStore:
-    return _job_store
+    """Return the currently active process-wide ``IJobStore``."""
+    with _store_lock:
+        return _job_store
+
+
+def _dispose_store(store: IJobStore | None) -> None:
+    if store is None:
+        return
+    dispose_fn = getattr(store, "dispose", None)
+    if callable(dispose_fn):
+        try:
+            dispose_fn()
+        except Exception as exc:
+            log.warn(f"Failed to dispose replaced job store {type(store).__name__}: {exc}")
+        return
+    close_fn = getattr(store, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception as exc:
+            log.warn(f"Failed to close replaced job store {type(store).__name__}: {exc}")
 
 
 # Module-level handle used by Job.save (updated via set_job_store).
@@ -72,16 +93,20 @@ def _mark_job_store_applied() -> None:
     app_config.mark_scheduler_job_store_applied()
 
 
-def set_job_store(store: IJobStore) -> None:
+def set_job_store(store: IJobStore, *, dispose_previous: bool = True) -> None:
     """Replace the process-wide job store and clear any deferred durable YAML flag."""
     global _job_store, job_store
     if isinstance(store, InMemoryJobStore):
         declared = _yaml_declared_job_store_backend()
         if declared is not None and declared.strip().lower() not in ("", "memory"):
             _warn_durable_vs_memory_once(declared)
-    _job_store = store
-    job_store = store
+    with _store_lock:
+        prev = _job_store
+        _job_store = store
+        job_store = store
     _mark_job_store_applied()
+    if dispose_previous and prev is not store:
+        _dispose_store(prev)
 
 
 def reset_job_store() -> None:
@@ -96,8 +121,12 @@ def reset_job_store() -> None:
     memory install can warn again for the new cycle.
     """
     global _job_store, job_store
-    _job_store = InMemoryJobStore()
-    job_store = _job_store
+    fresh = InMemoryJobStore()
+    with _store_lock:
+        prev = _job_store
+        _job_store = fresh
+        job_store = fresh
+    _dispose_store(prev)
     reset_job_store_mismatch_warning()
     from pypepper.common.config import config as app_config
 
@@ -127,12 +156,20 @@ def configure_job_store(backend: Backend = "memory", **kwargs: Any) -> IJobStore
         )
         store = sql_job_store_cls(backend=backend, **kwargs)
     elif backend == "mongodb":
-        mongo_job_store_cls = load_optional_module(
+        mongo_mod = load_optional_module(
             "pypepper.scheduler.store.mongodb",
             "mongo",
             feature="'mongodb' job store",
-            attr="MongoJobStore",
         )
+        mongo_job_store_cls = mongo_mod.MongoJobStore
+        if not kwargs.get("uri") and not (
+            kwargs.get("username") and kwargs.get("password") and kwargs.get("host") and kwargs.get("db")
+        ):
+            raise ValueError("mongodb job store requires uri=... or username, password, host, and db")
+        target_alias = kwargs.get("alias") or mongo_mod._DEFAULT_ALIAS
+        prev_store = get_job_store()
+        if isinstance(prev_store, mongo_job_store_cls) and prev_store._alias == target_alias:
+            prev_store.close()
         store = mongo_job_store_cls(**kwargs)
     else:
         raise ValueError(f"unsupported job store backend: {backend!r}")
@@ -172,6 +209,7 @@ def setup_from_config(yml_config: Any | None = None) -> None:
         "sslmode",
         "charset",
         "auth_source",
+        "ensure_schema",
     ):
         if hasattr(store_cfg, key):
             value = getattr(store_cfg, key)

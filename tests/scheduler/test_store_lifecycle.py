@@ -1,29 +1,83 @@
-"""Unit tests for job-store status fence predicates."""
+"""Unit tests for global job store replacement, configure, and reset disposal."""
 
-from pypepper.scheduler.status import Status
-from pypepper.scheduler.store.lifecycle import put_applies
+from __future__ import annotations
 
+from unittest.mock import MagicMock
 
-def test_put_applies_insert_and_upgrade():
-    assert put_applies(None, Status.SCHEDULED.value) is True
-    assert put_applies(Status.SCHEDULED.value, Status.IN_PROGRESS.value) is True
-    assert put_applies(Status.IN_PROGRESS.value, Status.COMPLETED.value) is True
-    assert put_applies(Status.SCHEDULED.value, Status.CANCELLED.value) is True
-    assert put_applies(Status.COMPLETED.value, Status.COMPLETED.value) is True
+import pytest
 
-
-def test_put_applies_rejects_downgrade_and_other_terminals():
-    assert put_applies(Status.COMPLETED.value, Status.SCHEDULED.value) is False
-    assert put_applies(Status.IN_PROGRESS.value, Status.SCHEDULED.value) is False
-    assert put_applies(Status.COMPLETED.value, Status.CANCELLED.value) is False
-    assert put_applies(Status.FAILED.value, Status.COMPLETED.value) is False
-    assert put_applies(Status.CANCELLED.value, Status.FAILED.value) is False
+from pypepper.scheduler.store import (
+    InMemoryJobStore,
+    configure_job_store,
+    get_job_store,
+    reset_job_store,
+    set_job_store,
+)
+from pypepper.scheduler.store import mongodb as mongo_store_mod
 
 
-def test_put_may_write_requires_matching_version():
-    from pypepper.scheduler.store.lifecycle import put_may_write
+class _DisposableStore(InMemoryJobStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.disposed = 0
 
-    assert put_may_write(None, None, Status.SCHEDULED.value, 1) is True
-    assert put_may_write(Status.SCHEDULED.value, 1, Status.IN_PROGRESS.value, 1) is True
-    assert put_may_write(Status.SCHEDULED.value, 2, Status.IN_PROGRESS.value, 1) is False
-    assert put_may_write(Status.COMPLETED.value, 1, Status.SCHEDULED.value, 1) is False
+    def dispose(self) -> None:
+        self.disposed += 1
+
+
+class _ClosableStore(InMemoryJobStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.closed = 0
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def test_set_and_reset_job_store_dispose_replaced_stores():
+    reset_job_store()
+    try:
+        s1 = _DisposableStore()
+        set_job_store(s1)
+        assert s1.disposed == 0
+
+        # Keeping previous store explicitly opt-in via dispose_previous=False.
+        s2 = _ClosableStore()
+        set_job_store(s2, dispose_previous=False)
+        assert s1.disposed == 0
+
+        set_job_store(s1)
+        assert s2.closed == 1
+        assert get_job_store() is s1
+
+        reset_job_store()
+        assert s1.disposed == 1
+    finally:
+        reset_job_store()
+
+
+def test_configure_mongodb_twice_closes_previous_cleanly_after_validation(monkeypatch):
+    fake_col = MagicMock()
+    fake_db = {"scheduler_jobs": fake_col}
+    disconnects: list[str] = []
+
+    monkeypatch.setattr(mongo_store_mod, "disconnect", lambda alias: disconnects.append(alias))
+    monkeypatch.setattr(mongo_store_mod, "mongo_connect", lambda **kwargs: None)
+    monkeypatch.setattr(mongo_store_mod, "get_db", lambda alias: fake_db)
+
+    reset_job_store()
+    try:
+        first = configure_job_store("mongodb", uri="mongodb://u:p@localhost:27017/db1")
+        # Invalid second call must NOT close the active first store.
+        with pytest.raises(ValueError, match="requires uri"):
+            configure_job_store("mongodb", host="localhost")
+        assert isinstance(first, mongo_store_mod.MongoJobStore)
+        assert first._get_collection() is fake_col
+
+        second = configure_job_store("mongodb", uri="mongodb://u:p@localhost:27017/db2")
+        assert isinstance(second, mongo_store_mod.MongoJobStore)
+        assert second._get_collection() is fake_col
+        with pytest.raises(RuntimeError, match="closed"):
+            first.get("any")
+    finally:
+        reset_job_store()

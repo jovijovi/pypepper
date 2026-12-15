@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import atexit
 import time
 from abc import ABCMeta
+from collections import deque
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from threading import Event, Lock
-from typing import cast
+from threading import Condition, Event, Lock, Thread
+from typing import Any, cast
 
 from pypepper.common.log import log
 from pypepper.scheduler.base import CANCEL_EVENT_KEY, IBase
 from pypepper.scheduler.task import Task
 
-__all__ = ["IWorkflow", "Workflow", "clear_inflight_for_tests"]
+__all__ = ["IWorkflow", "Workflow", "clear_inflight_for_tests", "shutdown_soft_timeout_pool"]
 
 # Cap concurrent round_timeout executes in-process. The work queue remains
 # unbounded: further work queues (``submit`` itself does not block); short
@@ -28,6 +31,86 @@ _inflight_lock = Lock()
 _inflight: dict[str, Future[object | None]] = {}
 
 
+class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
+    """ThreadPoolExecutor running daemon worker threads via public Future APIs."""
+
+    def __init__(self, max_workers: int, thread_name_prefix: str = "pypepper-wf") -> None:
+        super().__init__(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+        self._state_lock = Lock()
+        self._work_cv = Condition(self._state_lock)
+        self._pending: deque[tuple[Future[Any], Callable[..., Any], tuple[Any, ...], dict[str, Any]]] = deque()
+        self._daemon_threads: set[Thread] = set()
+        self._idle_workers = 0
+        self._closed = False
+
+    def _worker_loop(self) -> None:
+        while True:
+            with self._state_lock:
+                while not self._pending:
+                    if self._closed:
+                        return
+                    self._idle_workers += 1
+                    try:
+                        self._work_cv.wait()
+                    finally:
+                        self._idle_workers -= 1
+                future, fn, args, kwargs = self._pending.popleft()
+
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                res = fn(*args, **kwargs)
+            except BaseException as exc:
+                future.set_exception(exc)
+                del exc
+            else:
+                future.set_result(res)
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeError("cannot schedule new futures after shutdown")
+            future: Future[Any] = Future()
+            self._pending.append((future, fn, args, kwargs))
+            if self._idle_workers == 0 and len(self._daemon_threads) < self._max_workers:
+                idx = len(self._daemon_threads)
+                prefix = self._thread_name_prefix or "pypepper-wf"
+                t = Thread(
+                    name=f"{prefix}_{idx}",
+                    target=self._worker_loop,
+                    daemon=True,
+                )
+                self._daemon_threads.add(t)
+                t.start()
+            self._work_cv.notify()
+            return future
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        with self._state_lock:
+            self._closed = True
+            if cancel_futures:
+                while self._pending:
+                    future, _fn, _args, _kwargs = self._pending.popleft()
+                    future.cancel()
+            self._work_cv.notify_all()
+            threads = list(self._daemon_threads) if wait else []
+        for t in threads:
+            t.join()
+
+
+def shutdown_soft_timeout_pool(wait: bool = False, *, cancel_futures: bool = True) -> None:
+    """Shut down the shared soft-timeout worker pool and clear the module reference."""
+    global _soft_timeout_pool_ref
+    with _pool_lock:
+        pool = _soft_timeout_pool_ref
+        _soft_timeout_pool_ref = None
+    if pool is not None:
+        pool.shutdown(wait=wait, cancel_futures=cancel_futures)
+
+
+atexit.register(shutdown_soft_timeout_pool)
+
+
 def _soft_timeout_pool() -> ThreadPoolExecutor:
     """Lazily create the shared soft-timeout executor (tests may replace the ref)."""
     global _soft_timeout_pool_ref
@@ -35,7 +118,10 @@ def _soft_timeout_pool() -> ThreadPoolExecutor:
         return _soft_timeout_pool_ref
     with _pool_lock:
         if _soft_timeout_pool_ref is None:
-            _soft_timeout_pool_ref = ThreadPoolExecutor(max_workers=_SOFT_TIMEOUT_MAX_WORKERS)
+            _soft_timeout_pool_ref = _DaemonThreadPoolExecutor(
+                max_workers=_SOFT_TIMEOUT_MAX_WORKERS,
+                thread_name_prefix="pypepper-wf",
+            )
         return _soft_timeout_pool_ref
 
 

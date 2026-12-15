@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from threading import Lock
 from typing import Any
+from weakref import WeakValueDictionary
 
 from mongoengine import DictField, Document, IntField, StringField, disconnect
 from mongoengine import connect as mongo_connect
@@ -17,6 +18,30 @@ from pypepper.scheduler.store.lifecycle import existing_statuses_put_may_replace
 
 _DEFAULT_ALIAS = "pypepper_scheduler_jobs"
 COLLECTION_NAME = "scheduler_jobs"
+LIST_INDEX_NAME = "idx_scheduler_jobs_channel_created_id"
+_ACTIVE_LOCK = Lock()
+_ACTIVE_STORES: WeakValueDictionary[str, MongoJobStore] = WeakValueDictionary()
+
+
+def _disconnect_alias(alias: str) -> None:
+    """Disconnect a mongoengine alias, ignoring missing-alias errors cleanly."""
+    try:
+        disconnect(alias=alias)
+    except Exception as exc:
+        from pypepper.common.log import log
+
+        log_msg = str(exc).lower()
+        # Only treat missing-alias as benign; never match bare "alias" alone.
+        benign = (
+            "not been created" in log_msg
+            or "has not been defined" in log_msg
+            or ("does not exist" in log_msg and "alias" in log_msg)
+        )
+        if benign:
+            log.debug(f"MongoJobStore disconnect({alias}) skipped: {exc}")
+        else:
+            log.error(f"MongoJobStore disconnect({alias}) failed: {exc}")
+            raise
 
 
 class SchedulerJobDoc(Document):
@@ -69,54 +94,86 @@ class MongoJobStore(IJobStore):
             uuid_representation=kwargs.get("uuid_representation") or "standard",
         )
         self._alias: str = kwargs.get("alias") or _DEFAULT_ALIAS
+        self._closed = False
         if not cfg.uri and not (cfg.username and cfg.password and cfg.host and cfg.db):
             raise ValueError("mongodb job store requires uri=... or username, password, host, and db")
-        try:
-            disconnect(alias=self._alias)
-        except Exception as exc:
-            from pypepper.common.log import log
 
-            log_msg = str(exc).lower()
-            # Only treat missing-alias as benign; never match bare "alias" alone.
-            benign = (
-                "not been created" in log_msg
-                or "has not been defined" in log_msg
-                or ("does not exist" in log_msg and "alias" in log_msg)
-            )
-            if benign:
-                log.debug(f"MongoJobStore disconnect({self._alias}) skipped: {exc}")
+        with _ACTIVE_LOCK:
+            prev = _ACTIVE_STORES.get(self._alias)
+            if prev is not None and not prev._closed:
+                raise RuntimeError(
+                    f"MongoJobStore alias={self._alias!r} is already active; "
+                    "call close() first or pass a distinct alias"
+                )
+            _disconnect_alias(self._alias)
+            if cfg.uri:
+                mongo_connect(
+                    host=cfg.uri,
+                    alias=self._alias,
+                    uuidRepresentation=cfg.uuid_representation,
+                )
             else:
-                log.error(f"MongoJobStore disconnect({self._alias}) failed: {exc}")
-                raise
-        if cfg.uri:
-            mongo_connect(
-                host=cfg.uri,
-                alias=self._alias,
-                uuidRepresentation=cfg.uuid_representation,
-            )
-        else:
-            mongo_connect(
-                username=cfg.username,
-                password=cfg.password,
-                host=cfg.host,
-                port=cfg.port,
-                db=cfg.db,
-                authentication_source=cfg.auth_source,
-                alias=self._alias,
-                uuidRepresentation=cfg.uuid_representation,
-            )
-        # Lazily resolved, instance-local PyMongo Collection handle (thread-safe across aliases;
-        # avoids mongoengine.switch_db mutating class-level Document._meta["db_alias"]).
-        self._collection_lock = Lock()
-        self._collection: Any = None
+                mongo_connect(
+                    username=cfg.username,
+                    password=cfg.password,
+                    host=cfg.host,
+                    port=cfg.port,
+                    db=cfg.db,
+                    authentication_source=cfg.auth_source,
+                    alias=self._alias,
+                    uuidRepresentation=cfg.uuid_representation,
+                )
+            # Lazily resolved, instance-local PyMongo Collection handle (thread-safe across aliases;
+            # avoids mongoengine.switch_db mutating class-level Document._meta["db_alias"]).
+            self._collection_lock = Lock()
+            self._collection: Any = None
+            _ACTIVE_STORES[self._alias] = self
 
     def _get_collection(self) -> Any:
-        if self._collection is not None:
+        lock = getattr(self, "_collection_lock", None)
+        if lock is None:
+            if getattr(self, "_closed", False):
+                raise RuntimeError(f"MongoJobStore alias={self._alias!r} is closed")
             return self._collection
-        with self._collection_lock:
+        with lock:
+            if getattr(self, "_closed", False):
+                raise RuntimeError(f"MongoJobStore alias={self._alias!r} is closed")
             if self._collection is None:
-                self._collection = get_db(self._alias)[COLLECTION_NAME]
+                collection = get_db(self._alias)[COLLECTION_NAME]
+                collection.create_index(
+                    [("channel_id", 1), ("created", 1), ("_id", 1)],
+                    name=LIST_INDEX_NAME,
+                )
+                self._collection = collection
             return self._collection
+
+    def close(self) -> None:
+        """Disconnect this store's MongoDB alias cleanly (idempotent)."""
+        if getattr(self, "_closed", False):
+            return
+        with _ACTIVE_LOCK:
+            if getattr(self, "_closed", False):
+                return
+            self._closed = True
+            lock = getattr(self, "_collection_lock", None)
+            if lock is not None:
+                with lock:
+                    self._collection = None
+            else:
+                self._collection = None
+            if _ACTIVE_STORES.get(self._alias) is self:
+                _ACTIVE_STORES.pop(self._alias, None)
+                _disconnect_alias(self._alias)
+
+    def dispose(self) -> None:
+        """Release MongoDB alias resources cleanly (alias for ``close()``)."""
+        self.close()
+
+    def __enter__(self) -> MongoJobStore:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
 
     def put(self, record: JobRecord) -> bool:
         collection = self._get_collection()

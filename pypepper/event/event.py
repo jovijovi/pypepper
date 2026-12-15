@@ -13,10 +13,34 @@ from pypepper.common.security.crypto.elliptic.ecdsa import ecdsa
 from pypepper.common.utils import time, uuid
 from pypepper.event.interfaces import IData, IEvent, IHeader, IPayload
 
+DEFAULT_MAX_EVENT_BYTES = 1024 * 1024
+_MISSING = object()
 _ENVELOPE_KEYS = frozenset({"data", "signature"})
 _DATA_KEYS = frozenset({"flow", "name", "src", "header", "payload"})
 _HEADER_KEYS = frozenset(IHeader.__slots__)
 _PAYLOAD_KEYS = frozenset(IPayload.__slots__)
+
+
+def _slots_match(lhs: object, rhs: object, slots: tuple[str, ...]) -> bool:
+    return all(getattr(lhs, attr, _MISSING) == getattr(rhs, attr, _MISSING) for attr in slots)
+
+
+def _check_unmarshal_size(raw: str | bytes, max_bytes: int | None) -> None:
+    if max_bytes is None:
+        return
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer or None")
+    if isinstance(raw, bytes):
+        size = len(raw)
+    else:
+        if len(raw) > max_bytes:
+            raise ValueError(f"event JSON exceeds max_bytes limit ({max_bytes})")
+        try:
+            size = len(raw.encode("utf-8"))
+        except UnicodeEncodeError as exc:
+            raise ValueError("invalid event JSON") from exc
+    if size > max_bytes:
+        raise ValueError(f"event JSON exceeds max_bytes limit ({max_bytes})")
 
 
 def _validate_keys(mapping: dict[str, Any], expected: frozenset[str], section: str) -> None:
@@ -83,6 +107,11 @@ class Header(IHeader):
         header.sender = _require_str(raw_header, "sender")
         return header
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IHeader):
+            return NotImplemented
+        return _slots_match(self, other, IHeader.__slots__)
+
 
 class Payload(IPayload):
     __slots__ = ()
@@ -107,6 +136,11 @@ class Payload(IPayload):
         payload.digest = _decode_optional_b64(raw_payload["digest"], "payload.digest")
         payload.raw = _decode_optional_b64(raw_payload["raw"], "payload.raw")
         return payload
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IPayload):
+            return NotImplemented
+        return _slots_match(self, other, IPayload.__slots__)
 
 
 class Data(IData):
@@ -136,6 +170,11 @@ class Data(IData):
         data.header = Header._from_dict(raw_header)
         data.payload = Payload._from_dict(raw_payload)
         return data
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IData):
+            return NotImplemented
+        return _slots_match(self, other, IData.__slots__)
 
 
 def _data_to_dict(data: IData) -> dict[str, Any]:
@@ -205,7 +244,13 @@ class Event(IEvent):
     def set_payload(self, payload: IPayload) -> None:
         self.data.payload = payload
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IEvent):
+            return NotImplemented
+        return _slots_match(self, other, IEvent.__slots__)
+
     def add_payload(self, payload_id: str, category: str, raw: bytes, hash_alg: str | None = None) -> None:
+        """Set payload metadata, bytes, and optional digest (clears digest when omitted)."""
         if not payload_id:
             raise ValueError("payload ID is empty")
         if not category:
@@ -213,12 +258,11 @@ class Event(IEvent):
         if not raw:
             raise ValueError("payload raw is empty")
 
+        computed_digest = digest.get(raw, hash_alg) if hash_alg else None
         self.data.payload.id = payload_id
         self.data.payload.category = category
         self.data.payload.raw = raw
-
-        if hash_alg:
-            self.data.payload.digest = digest.get(raw, hash_alg)
+        self.data.payload.digest = computed_digest
 
     def _canonical_bytes(self) -> bytes:
         """Stable JSON encoding used for signing and marshaling."""
@@ -244,10 +288,16 @@ class Event(IEvent):
         return json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
     @classmethod
-    def unmarshal(cls, raw: str | bytes) -> Event:
+    def unmarshal(
+        cls,
+        raw: str | bytes,
+        *,
+        max_bytes: int | None = DEFAULT_MAX_EVENT_BYTES,
+    ) -> Event:
         """Reconstruct an Event (including binary payload and signature) from marshaled JSON."""
         if not isinstance(raw, (str, bytes)):
             raise ValueError("event payload must be a JSON string or UTF-8 bytes")
+        _check_unmarshal_size(raw, max_bytes)
         try:
             envelope = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
@@ -275,6 +325,6 @@ def new(name: str | None = None, src: str | None = None) -> Event:
     return evt
 
 
-def unmarshal(raw: str | bytes) -> Event:
+def unmarshal(raw: str | bytes, *, max_bytes: int | None = DEFAULT_MAX_EVENT_BYTES) -> Event:
     """Unmarshal a JSON string or UTF-8 bytes into an Event."""
-    return Event.unmarshal(raw)
+    return Event.unmarshal(raw, max_bytes=max_bytes)

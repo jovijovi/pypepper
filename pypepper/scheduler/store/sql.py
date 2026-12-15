@@ -19,6 +19,7 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -43,9 +44,16 @@ scheduler_jobs = Table(
     Column("updated", String(64), nullable=False),
     Column("workflow_count", Integer, nullable=False, default=0),
     Column("version", Integer, nullable=False, default=1),
-    Column("payload", Text, nullable=True),
+    Column("payload", Text().with_variant(LONGTEXT(), "mysql"), nullable=True),
 )
 _channel_index = Index(CHANNEL_INDEX_NAME, scheduler_jobs.c.channel_id)
+LIST_INDEX_NAME = "idx_scheduler_jobs_channel_created_id"
+_list_index = Index(
+    LIST_INDEX_NAME,
+    scheduler_jobs.c.channel_id,
+    scheduler_jobs.c.created,
+    scheduler_jobs.c.id,
+)
 
 
 def _engine_from_config(backend: Literal["postgres", "mysql"], **kwargs: Any) -> Engine:
@@ -149,8 +157,9 @@ def _ensure_schema(engine: Engine) -> None:
         return
     names = {c["name"] for c in inspector.get_columns(TABLE_NAME)}
     if "payload" not in names:
+        col_type = "LONGTEXT" if engine.dialect.name == "mysql" else "TEXT"
         with engine.begin() as conn:
-            conn.execute(text(f"ALTER TABLE {TABLE_NAME} ADD COLUMN payload TEXT"))
+            conn.execute(text(f"ALTER TABLE {TABLE_NAME} ADD COLUMN payload {col_type}"))
 
     existing_indexes = inspector.get_indexes(TABLE_NAME)
     has_channel_idx = any(
@@ -160,14 +169,28 @@ def _ensure_schema(engine: Engine) -> None:
     if not has_channel_idx:
         _channel_index.create(engine, checkfirst=True)
 
+    has_list_idx = any(
+        idx.get("name") == LIST_INDEX_NAME or list(idx.get("column_names") or []) == ["channel_id", "created", "id"]
+        for idx in existing_indexes
+    )
+    if not has_list_idx:
+        _list_index.create(engine, checkfirst=True)
+
 
 class SqlJobStore(IJobStore):
     """Upsert job snapshots into ``scheduler_jobs`` (MySQL or PostgreSQL)."""
 
-    def __init__(self, backend: Literal["postgres", "mysql"], **kwargs: Any) -> None:
+    def __init__(
+        self,
+        backend: Literal["postgres", "mysql"],
+        *,
+        ensure_schema: bool = True,
+        **kwargs: Any,
+    ) -> None:
         self._backend = backend
         self._engine = _engine_from_config(backend, **kwargs)
-        _ensure_schema(self._engine)
+        if ensure_schema:
+            _ensure_schema(self._engine)
 
     def put(self, record: JobRecord) -> bool:
         payload_json = _dumps_payload(record.payload)
