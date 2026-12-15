@@ -3,7 +3,7 @@
 PyPepper is a microservice toolkit for Python (`>=3.11, <3.15`).
 It provides reusable building blocks rather than a full application framework.
 
-Package version **0.8.0**. It requires Python 3.11 or newer (`>=3.11, <3.15`). The container image, `Makefile` `PYTHON_VER`, and `.python-version` pin CPython **3.13.18**. Breaking changes in 0.8.0 are summarized in [CHANGELOG 0.8.0](https://github.com/jovijovi/pypepper/blob/main/CHANGELOG.md#080) and [Getting Started](getting-started.md#upgrading-from-07x).
+Package version **0.9.0**. It requires Python 3.11 or newer (`>=3.11, <3.15`). The container image, `Makefile` `PYTHON_VER`, and `.python-version` pin CPython **3.13.18**. Breaking changes in 0.9.0 are summarized in [CHANGELOG 0.9.0](https://github.com/jovijovi/pypepper/blob/main/CHANGELOG.md#090) and [Getting Started](getting-started.md#upgrading-from-08x).
 
 Published docs: <https://jovijovi.github.io/pypepper/>
 

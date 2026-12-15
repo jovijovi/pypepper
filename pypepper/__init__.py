@@ -3,7 +3,7 @@
 from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 
-_FALLBACK_VERSION = "0.8.0"
+_FALLBACK_VERSION = "0.9.0"
 
 try:
     __version__: str = _pkg_version("pypepper")

@@ -33,6 +33,15 @@ For the full locked runtime environment without dev tools:
 uv sync --locked --all-extras --no-dev
 ```
 
+## Upgrading from 0.8.x
+
+**0.9.0** includes security, concurrency, typing, and single-source dependency (`uv`) hardening. Full notes and migration steps: [CHANGELOG 0.9.0](https://github.com/jovijovi/pypepper/blob/main/CHANGELOG.md#090). Callers and contributors upgrading from 0.8.0 must at least:
+
+- Replace `pip install -r requirements*.txt` and `scripts/publish*.sh` with `uv sync --locked --all-extras --dev` (or `--no-dev`) and `make publish` / `make publish-test`; `make audit` (`scripts/pip_audit.py`) now audits only the locked `uv.lock` export graph.
+- Pass `passphrase=None` explicitly to `ECDSA.get_private_key_pem()` if unencrypted output is intended (`passphrase=b""` now raises), and ensure digest callers use strong allowlisted algorithms (`sha224`–`sha512`, `sha3_*`, `blake2b`, `blake2s`; MD5/SHA-1 aliases and OIDs are rejected).
+- Call `close()`/`dispose()` or pass distinct `alias` values when opening multiple `MongoJobStore` instances, avoid calling `scheduled()` / `async_scheduled()` on `Job.from_record()` snapshots whose durable status is already `InProgress` or terminal, and use `await job.async_scheduled()` inside `async` contexts.
+- Respect strict HTTP/SSE validation (`X-Request-ID` matching `[A-Za-z0-9._:/-]{1,128}`, eager `SSEEvent` validation, `response.error(..., expose_detail=False)` by default, and static attribute typing across PEP 562 lazy packages under `mypy`).
+
 ## Upgrading from 0.7.x
 
 **0.8.0** is a breaking release. Full notes: [CHANGELOG 0.8.0](https://github.com/jovijovi/pypepper/blob/main/CHANGELOG.md#080). Callers upgrading from 0.7.x must at least:

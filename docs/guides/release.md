@@ -34,7 +34,7 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-Example: if `pyproject.toml` has `version = "0.8.0"`, the tag must be `v0.8.0`.
+Example: if `pyproject.toml` has `version = "0.9.0"`, the tag must be `v0.9.0`.
 
 4. Watch **Actions → Publish to PyPI**. The workflow runs lint, docs, dependency audit (`scripts/pip_audit.py`), and core-only install verification (`scripts/check_core_imports.py`) on Python 3.13, then pretest on **Python 3.11 and 3.14** (sample ends of the supported range); the `publish` job verifies `twine check --strict dist/*` before upload with package-scoped Trusted Publisher permissions. A failing check, pretest, or tag/`pyproject.toml` version mismatch blocks upload.
 5. Confirm the version on [https://pypi.org/project/pypepper/](https://pypi.org/project/pypepper/).
