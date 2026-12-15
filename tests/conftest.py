@@ -54,7 +54,8 @@ def _reset_all_registries() -> None:
     with job_dispatcher._lock:
         job_dispatcher._processors.clear()
 
-    loader._module_loader_mapper.clear()
+    with loader._lock:
+        loader._module_loader_mapper.clear()
     executor_registry.clear()
     clear_inflight_for_tests()
 

@@ -14,6 +14,8 @@ print(yml.sse.authentication.enabled)
 ```
 
 `load_config()` without a path uses CLI `--config` or the default `./conf/app.config.yaml`.
+Empty YAML files default safely to an empty mapping (non-mapping roots raise `ValueError`).
+If `log` omits `colorize`, only the configured log settings are applied without error.
 It applies log level and optional tracing setup. It does **not** configure the scheduler job
 store — call `pypepper.scheduler.store.setup_from_config(config.get_yml_config())` after load
 when YAML includes `scheduler.jobStore` (see [Scheduler](scheduler.md)). If YAML declares a
@@ -33,6 +35,9 @@ bound.info("scoped message")
 ```
 
 `request_id()` returns a bound logger and does not mutate the process-wide singleton.
+Logger initialization falls back cleanly when `/etc/passwd` lacks the container UID
+(e.g., arbitrary OpenShift/Kubernetes UIDs), and `set_colorize()` / `close()` replace
+or remove only PyPepper's managed handler ID under a lock without clearing host Loguru sinks.
 
 ## Context
 
@@ -47,6 +52,9 @@ chain = born(length=3)
 assert chain.length() == 3
 assert chain.head().index == 0
 ```
+
+`born()` and `trace()` traverse links iteratively without recursion-depth limits, and
+`born()` rejects `parent` chains whose index already exceeds `length - 1`.
 
 ## Cache
 
@@ -65,7 +73,8 @@ c.set("a", 1)
 `maxsize` / `ttl` apply only on first create for that name; a later `new` with
 different params returns the same cache and ignores the new values.
 
-Each `Cache` / `CacheSet` instance owns its own storage and locks.
+Each `Cache` / `CacheSet` instance owns its own storage and locks (`Cache` protects mapping
+access including `clear()`, `pop()`, `expire()`, and `CacheSet.clear()` acquires each child cache's lock).
 
 ## Crypto helpers
 

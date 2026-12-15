@@ -1,16 +1,43 @@
 """Loguru-based process logger helpers."""
 
+from __future__ import annotations
+
+import contextlib
 import getpass
 import json
+import os
 import socket
 import sys
 from enum import StrEnum
 from string import Template
+from threading import RLock
 from typing import Any
 
 from loguru import logger
 
 from pypepper.common.version import version
+
+_log_lock = RLock()
+_managed_handler_id: int | None = None
+
+
+def _safe_hostname() -> str:
+    try:
+        return socket.gethostname() or "localhost"
+    except OSError:
+        return "localhost"
+
+
+def _safe_username() -> str:
+    try:
+        user = getpass.getuser()
+        if user:
+            return user
+    except (KeyError, OSError, ImportError, ModuleNotFoundError):
+        pass
+    if hasattr(os, "getuid"):
+        return str(os.getuid())
+    return "unknown"
 
 
 class LogLevel(StrEnum):
@@ -26,7 +53,7 @@ class LogLevel(StrEnum):
     FATAL = "FATAL"
 
     @classmethod
-    def has_name(cls, name) -> bool:
+    def has_name(cls, name: str) -> bool:
         """
         Check if the name is in LogLevel
         :param name: log level name
@@ -36,7 +63,7 @@ class LogLevel(StrEnum):
         return name in cls.__members__
 
     @classmethod
-    def has_value(cls, value) -> bool:
+    def has_value(cls, value: str) -> bool:
         """
         Check if the value is in LogLevel
         :param value: log level value
@@ -51,12 +78,15 @@ class LogLevelFilter:
     Log level filter
     """
 
-    def __init__(self, level):
-        self.level = level
+    def __init__(self, level: str | LogLevel) -> None:
+        self.level: str | LogLevel = level
 
-    def __call__(self, record):
-        level_no = logger.level(self.level).no
-        return record["level"].no >= level_no
+    def __call__(self, record: Any) -> bool:
+        record["extra"].setdefault("req_id", 0)
+        with _log_lock:
+            target = self.level
+        level_no = logger.level(target).no
+        return bool(record["level"].no >= level_no)
 
 
 # Default log filter
@@ -70,10 +100,10 @@ log_fmt = (
 )
 
 # Template of log format
-log_format_template = Template(log_fmt).substitute(host=socket.gethostname(), user=getpass.getuser())
+log_format_template = Template(log_fmt).substitute(host=_safe_hostname(), user=_safe_username())
 
 # Log default config
-config = {
+config: dict[str, Any] = {
     "handlers": [
         {
             "sink": sys.stdout,
@@ -99,18 +129,55 @@ config = {
     },
 }
 
-logger.remove()
-logger.configure(**config)  # type: ignore[arg-type]
+
+def _ensure_fatal_level_locked() -> None:
+    try:
+        logger.level("FATAL")
+    except ValueError:
+        for level_cfg in config["levels"]:
+            logger.level(**level_cfg)
+
+
+def _remove_handler_quietly(handler_id: int | None) -> None:
+    if handler_id is None:
+        return
+    with contextlib.suppress(ValueError):
+        logger.remove(handler_id)
+
+
+def _install_managed_handler_locked(*, remove_initial_default: bool = False) -> int:
+    global _managed_handler_id
+
+    if remove_initial_default:
+        # Drop Loguru's built-in default stderr handler 0 only if still present;
+        # keep any custom host sinks added prior to importing pypepper.common.log.
+        _remove_handler_quietly(0)
+
+    _ensure_fatal_level_locked()
+    old_handler_id = _managed_handler_id
+    handler_cfg = dict(config["handlers"][0])
+    # Install replacement handler before removing old_handler_id so concurrent logs are not dropped.
+    new_handler_id = logger.add(**handler_cfg)
+    _managed_handler_id = new_handler_id
+    if old_handler_id is not None and old_handler_id != new_handler_id:
+        _remove_handler_quietly(old_handler_id)
+    return new_handler_id
+
+
+with _log_lock:
+    _install_managed_handler_locked(remove_initial_default=True)
 
 
 class Logger:
-    def __init__(self):
-        self._logger = logger.opt(depth=1)
+    """Thread-safe Loguru wrapper owning only PyPepper's managed handler."""
 
-    def get_logger(self):
+    def __init__(self) -> None:
+        self._logger = logger.opt(depth=1).bind(req_id=0)
+
+    def get_logger(self) -> Any:
         return self._logger
 
-    def request_id(self, req_id=0):
+    def request_id(self, req_id: Any = 0) -> Logger:
         """
         Return a temporary logger bound with request id.
         Does not mutate the process-wide logger singleton.
@@ -119,48 +186,52 @@ class Logger:
         bound._logger = self._logger.bind(req_id=req_id)
         return bound
 
-    def logo(self, msg: str):
+    def logo(self, msg: str) -> None:
         msg += json.dumps(version.get_version_info(), indent=4)
         self._logger.info(msg)
 
     # Severity: 5
-    def trace(self, msg: str, *args: Any, **kwargs: Any):
+    def trace(self, msg: str, *args: Any, **kwargs: Any) -> None:
         self._logger.trace(msg, *args, **kwargs)
 
     # Severity: 10
-    def debug(self, msg: str, *args: Any, **kwargs: Any):
+    def debug(self, msg: str, *args: Any, **kwargs: Any) -> None:
         self._logger.debug(msg, *args, **kwargs)
 
     # Severity: 20
-    def info(self, msg: str, *args: Any, **kwargs: Any):
+    def info(self, msg: str, *args: Any, **kwargs: Any) -> None:
         self._logger.info(msg, *args, **kwargs)
 
     # Severity: 30
-    def warn(self, msg: str, *args: Any, **kwargs: Any):
+    def warn(self, msg: str, *args: Any, **kwargs: Any) -> None:
         self._logger.warning(msg, *args, **kwargs)
 
     # Severity: 40
-    def error(self, msg: str, *args: Any, **kwargs: Any):
+    def error(self, msg: str, *args: Any, **kwargs: Any) -> None:
         self._logger.error(msg, *args, **kwargs)
 
     # Severity: 60
-    def fatal(self, msg: str, *args: Any, **kwargs: Any):
+    def fatal(self, msg: str, *args: Any, **kwargs: Any) -> None:
         self._logger.log(LogLevel.FATAL, msg, *args, **kwargs)
 
-    def close(self):
+    def close(self) -> None:
+        global _managed_handler_id
         self._logger.complete()
-        self._logger.remove()
+        with _log_lock:
+            _remove_handler_quietly(_managed_handler_id)
+            _managed_handler_id = None
 
     @staticmethod
-    def set_log_level(level: str):
-        if LogLevel.has_value(level):
-            default_log_filter.level = level
+    def set_log_level(level: str) -> None:
+        with _log_lock:
+            if LogLevel.has_value(level):
+                default_log_filter.level = level
 
     @staticmethod
-    def set_colorize(colorize=True):
-        config["handlers"][0]["colorize"] = colorize  # type: ignore[index]
-        logger.remove()
-        logger.configure(handlers=config["handlers"])  # type: ignore[arg-type]
+    def set_colorize(colorize: bool = True) -> None:
+        with _log_lock:
+            config["handlers"][0]["colorize"] = bool(colorize)
+            _install_managed_handler_locked(remove_initial_default=False)
 
 
 log = Logger()

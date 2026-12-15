@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, ParamSpec, TypeVar
+from typing import Any
 
 from pypepper.common.context.interfaces import IContext
 from pypepper.common.utils import uuid
 from pypepper.errors import ERROR_CONTEXT_INDEX_NOT_FOUND
 from pypepper.exceptions import InternalException
-
-T = TypeVar("T")
-P = ParamSpec("P")
 
 
 class Context(IContext):
@@ -23,13 +20,13 @@ class Context(IContext):
         self,
         context_id: str | None = None,
         parent: IContext | None = None,
-    ):
-        self.index = 0
-        self.context_id = context_id
-        self.context = {}
-        self.parent = parent
+    ) -> None:
+        self.index: int = 0
+        self.context_id: str | None = context_id
+        self.context: dict[Any, Any] = {}
+        self.parent: IContext | None = parent
 
-        if parent:
+        if parent is not None:
             self.index = parent.index + 1
 
     def with_value(self, key: Any, value: Any) -> IContext:
@@ -45,19 +42,21 @@ class Context(IContext):
 
     def trace(self, index: int) -> IContext:
         """
-        Trace to the context by index.
+        Trace to the context by index iteratively.
         :param index: context index.
         :return: Context.
         :raises InternalException: if the index is not present in the chain
         """
 
-        if self.index == index:
-            return self
-
-        if self.parent is None:
+        if index < 0 or index > self.index:
             raise InternalException(ERROR_CONTEXT_INDEX_NOT_FOUND)
 
-        return self.parent.trace(index)
+        cursor: IContext | None = self
+        while cursor is not None:
+            if cursor.index == index:
+                return cursor
+            cursor = cursor.parent
+        raise InternalException(ERROR_CONTEXT_INDEX_NOT_FOUND)
 
     def length(self) -> int:
         """
@@ -96,10 +95,10 @@ def new(
 def born(
     length: int,
     parent: Context | None = None,
-    id_provider: Callable[P, T] | None = None,
+    id_provider: Callable[[], Any] | None = None,
 ) -> Context:
     """
-    Born the context chain.
+    Born the context chain iteratively.
     :param length: chain length.
     :param parent: parent context.
     :param id_provider: context ID provider.
@@ -109,20 +108,16 @@ def born(
     if length < 1:
         raise ValueError(f"born length must be >= 1, got {length}")
 
-    if parent:
-        if parent.index == length - 1:
-            return parent
+    def _next_id() -> str:
+        raw = id_provider() if id_provider is not None else uuid.new_uuid()
+        return str(raw)
 
-        next_id = id_provider() if id_provider is not None else uuid.new_uuid()  # type: ignore[call-arg]
-        child = new(parent=parent, context_id=str(next_id))
+    current = parent
+    if current is None:
+        current = new(context_id=_next_id())
+    elif current.index > length - 1:
+        raise ValueError(f"parent index {current.index} exceeds target length {length}")
 
-        return born(length=length, parent=child, id_provider=id_provider)
-
-    next_id = id_provider() if id_provider is not None else uuid.new_uuid()  # type: ignore[call-arg]
-    head = new(context_id=str(next_id))
-
-    return born(
-        length=length,
-        parent=head,
-        id_provider=id_provider,
-    )
+    while current.index < length - 1:
+        current = new(parent=current, context_id=_next_id())
+    return current

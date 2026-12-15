@@ -1,7 +1,10 @@
 """YAML config loading and typed configuration models."""
 
+from __future__ import annotations
+
 import argparse
 import os.path
+from threading import RLock
 from typing import Any
 
 import yaml
@@ -26,8 +29,21 @@ class ConfHTTPSServer:
 
 class ConfNetwork:
     ip: str
+    gracefulShutdownTimeoutSeconds: int = 10
+    forwardedAllowIps: str | None = None
     httpServer: ConfHTTPServer
     httpsServer: ConfHTTPSServer
+
+
+class ConfServiceInfo:
+    version: str
+    hostName: str
+    serviceName: str
+    processName: str
+    ip: str
+    port: int
+    tags: list[str]
+    id: str
 
 
 class ConfLog:
@@ -87,6 +103,7 @@ class ConfScheduler:
 
 class YmlConfig:
     network: ConfNetwork
+    serviceInfo: ConfServiceInfo
     log: ConfLog
     sse: ConfSSE
     tracing: ConfTracing
@@ -100,10 +117,11 @@ class Config:
     _default_config_filepath = os.path.join(_default_config_path, _default_config_filename)
 
     def __init__(self) -> None:
+        self._lock = RLock()
         self._setting: Any = None
         self._deferred_durable_job_store_backend: str | None = None
 
-    def _get_parser(self, **parser_kwargs):
+    def _get_parser(self, **parser_kwargs: Any) -> argparse.ArgumentParser:
         parser = argparse.ArgumentParser(**parser_kwargs)
         parser.add_argument(
             "-c",
@@ -115,7 +133,7 @@ class Config:
         )
         return parser
 
-    def load_config(self, filename: str | None = None):
+    def load_config(self, filename: str | None = None) -> None:
         if filename:
             service_config_filename = os.path.abspath(filename)
         else:
@@ -126,19 +144,32 @@ class Config:
             # Bare ``-c`` yields None (nargs=? without const); fall back to default path.
             service_config_filename = os.path.abspath(args.config or self._default_config_filepath)
 
-        with open(service_config_filename) as fd:
+        with open(service_config_filename, encoding="utf-8") as fd:
             data = fd.read()
-        self._setting = Box(yaml.safe_load(data))
+        raw_loaded = yaml.safe_load(data)
+        if raw_loaded is None:
+            raw_loaded = {}
+        if not isinstance(raw_loaded, dict):
+            raise ValueError(f"Config YAML root must be a mapping, got {type(raw_loaded).__name__}")
+        setting = Box(raw_loaded)
 
-        # Set log config (level, colorize...)
-        if hasattr(self.get_yml_config(), "log") and hasattr(self.get_yml_config().log, "level"):
-            log.set_log_level(self.get_yml_config().log.level)
-            log.set_colorize(self.get_yml_config().log.colorize)
+        with self._lock:
+            self._setting = setting
 
-        from pypepper.common.tracing import setup_from_config
+            # Apply log config safely (level and/or colorize may be omitted).
+            log_cfg = getattr(setting, "log", None)
+            if log_cfg is not None:
+                level = getattr(log_cfg, "level", None)
+                if level is not None:
+                    log.set_log_level(str(level))
+                colorize = getattr(log_cfg, "colorize", None)
+                if colorize is not None:
+                    log.set_colorize(bool(colorize))
 
-        setup_from_config(self.get_yml_config())
-        self.refresh_scheduler_job_store_deferred()
+            from pypepper.common.tracing import setup_from_config
+
+            setup_from_config(setting)
+            self.refresh_scheduler_job_store_deferred()
 
     def refresh_scheduler_job_store_deferred(self) -> None:
         """
@@ -147,24 +178,26 @@ class Config:
         Counterpart to :meth:`mark_scheduler_job_store_applied` (used by ``reset_job_store``
         and ``load_config``). Memory / missing backends clear the flag.
         """
-        self._deferred_durable_job_store_backend = None
-        yml = self.get_yml_config()
-        if yml is None or not hasattr(yml, "scheduler") or yml.scheduler is None:
-            return
-        job_store = getattr(yml.scheduler, "jobStore", None)
-        if job_store is None:
-            return
-        backend = getattr(job_store, "backend", None)
-        if backend is None:
-            return
-        name = str(backend).strip().lower()
-        if name in ("", "memory"):
-            return
-        self._deferred_durable_job_store_backend = str(backend)
+        with self._lock:
+            self._deferred_durable_job_store_backend = None
+            yml = self.get_yml_config()
+            if yml is None or not hasattr(yml, "scheduler") or yml.scheduler is None:
+                return
+            job_store = getattr(yml.scheduler, "jobStore", None)
+            if job_store is None:
+                return
+            backend = getattr(job_store, "backend", None)
+            if backend is None:
+                return
+            name = str(backend).strip().lower()
+            if name in ("", "memory"):
+                return
+            self._deferred_durable_job_store_backend = str(backend)
 
     def mark_scheduler_job_store_applied(self) -> None:
         """Clear the deferred durable jobStore flag (called after setup/configure)."""
-        self._deferred_durable_job_store_backend = None
+        with self._lock:
+            self._deferred_durable_job_store_backend = None
 
     def ensure_scheduler_job_store_applied(self, *, using_default_memory_store: bool = True) -> None:
         """
@@ -174,12 +207,13 @@ class Config:
         treat the deferred declaration as satisfied so configure-before-load and reload
         after setup do not false-positive.
         """
-        backend = self._deferred_durable_job_store_backend
-        if backend is None:
-            return
-        if not using_default_memory_store:
-            self.mark_scheduler_job_store_applied()
-            return
+        with self._lock:
+            backend = self._deferred_durable_job_store_backend
+            if backend is None:
+                return
+            if not using_default_memory_store:
+                self._deferred_durable_job_store_backend = None
+                return
         raise ValueError(
             f"scheduler.jobStore.backend={backend!r} is present in YAML but not applied by "
             "load_config; call pypepper.scheduler.store.setup_from_config(...) after load "
@@ -187,7 +221,8 @@ class Config:
         )
 
     def get_yml_config(self) -> YmlConfig:
-        return self._setting
+        with self._lock:
+            return self._setting
 
 
 config = Config()

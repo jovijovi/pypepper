@@ -51,3 +51,22 @@ def test_load_not_existed_module():
 
 def test_loader_is_singleton():
     assert Loader() is loader
+
+
+def test_loader_concurrent_register_and_nested_load():
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _register_and_load(idx: int):
+        loader.register("concurrent-mod", lambda v=idx: v)
+        return loader.load("concurrent-mod")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_register_and_load, range(16)))
+    assert len(set(results)) == 1
+
+    # Loader releases lock before calling loader function, allowing nested register/load.
+    def _outer():
+        loader.register("inner-nested", lambda: "inner-ok")
+        return loader.load("inner-nested")
+
+    assert loader.load("outer-nested", _outer) == "inner-ok"

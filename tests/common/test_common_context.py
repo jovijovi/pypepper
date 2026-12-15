@@ -116,5 +116,21 @@ def test_born_rejects_non_positive_length():
         context.born(length=-1)
 
 
+def test_born_parent_index_guard_and_iterative_depth():
+    chain5 = context.born(length=5)
+    # parent already at length - 1 returns itself cleanly
+    assert context.born(length=5, parent=chain5) is chain5
+    # parent exceeding target length fails fast instead of recursing infinitely
+    with pytest.raises(ValueError, match="exceeds target length"):
+        context.born(length=3, parent=chain5)
+
+    # Exceeds default recursion limit (~1000) cleanly with iterative born() & trace()
+    deep = context.born(length=1500)
+    assert deep.length() == 1500
+    assert deep.head().index == 0
+    assert deep.trace(750).index == 750
+    assert deep.trace(1499) is deep
+
+
 if __name__ == '__main__':
     pytest.main()
