@@ -25,4 +25,4 @@ updates:
     open-pull-requests-limit: 5
     ignore:
       - dependency-name: python
-        versions: [">=3.15"]
+        versions: [">=3.15.0-0"]
