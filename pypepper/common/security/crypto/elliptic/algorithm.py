@@ -30,6 +30,8 @@ hash_algorithms: Mapping[str, HashAlgorithm] = MappingProxyType(
 
 
 def get_hash_algorithm(alg_: str) -> HashAlgorithm:
+    if not isinstance(alg_, str):
+        raise InternalException(ERROR_INVALID_ALGORITHM)
     alg = alg_.lower()
     if alg not in hash_algorithms:
         raise InternalException(ERROR_INVALID_ALGORITHM)

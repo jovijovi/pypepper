@@ -1,5 +1,6 @@
+import math
 from collections.abc import Callable
-from typing import ParamSpec, TypeVar
+from typing import TypeVar
 
 from pypepper.common.log import log
 from pypepper.common.utils import time
@@ -12,36 +13,40 @@ DEFAULT_RETRY_MIN_INTERVAL: int = DEFAULT_RETRY_INTERVAL
 DEFAULT_RETRY_MAX_INTERVAL: int = DEFAULT_RETRY_MIN_INTERVAL * 3
 
 T = TypeVar("T")
-P = ParamSpec("P")
 
 
 def run(
-    func: Callable[P, T],
+    func: Callable[[], T],
     retry_times: int = DEFAULT_RETRY_TIMES,
-    retry_interval: int = DEFAULT_RETRY_INTERVAL,
+    retry_interval: float = DEFAULT_RETRY_INTERVAL,
     verbose_log: bool = True,
 ) -> T:
     """
-    Retry running the function m times with n seconds interval
-    :param func: function
-    :param retry_times: retry times, should be greater than 0
-    :param retry_interval: retry interval, should be greater than or equal to 0
-    :param verbose_log: verbose log
+    Retry running ``func()`` up to ``retry_times`` with ``retry_interval`` seconds delay.
+    :param func: zero-argument callable to run (wrap arguments with ``lambda`` or ``functools.partial``)
+    :param retry_times: retry times, must be greater than 0
+    :param retry_interval: retry interval in seconds, must be greater than or equal to 0
+    :param verbose_log: log intermediate failures
     :return: function result
     """
-    if func is None:
+    if not callable(func):
         raise InternalException("invalid function")
 
-    if retry_times <= 0:
+    if isinstance(retry_times, bool) or not isinstance(retry_times, int) or retry_times <= 0:
         raise InternalException("invalid retry times")
 
-    if retry_interval < 0:
+    if (
+        isinstance(retry_interval, bool)
+        or not isinstance(retry_interval, (int, float))
+        or not math.isfinite(retry_interval)
+        or retry_interval < 0
+    ):
         raise InternalException("invalid retry interval")
 
     last_error: Exception | None = None
     for i in range(retry_times):
         try:
-            return func()  # type: ignore[call-arg]
+            return func()
         except Exception as e:
             last_error = e
             if verbose_log:

@@ -30,13 +30,25 @@ class Loader:
     def __init__(self) -> None:
         pass
 
-    def register(self, module_name: str, func: Callable[[], Any]) -> None:
-        """Register ``func`` for ``module_name`` (ignores duplicate registrations)."""
-        if not module_name:
+    @staticmethod
+    def _validate_module_name(module_name: str) -> None:
+        if not isinstance(module_name, str) or not module_name.strip():
             raise InternalException(ERROR_INVALID_MODULE_NAME)
 
-        if func is None:
+    @staticmethod
+    def _validate_loader(func: Any) -> None:
+        if not callable(func):
             raise InternalException(ERROR_INVALID_LOADER)
+
+    def reset(self) -> None:
+        """Clear all registered loader callables (primarily for test isolation)."""
+        with self._lock:
+            self._module_loader_mapper.clear()
+
+    def register(self, module_name: str, func: Callable[[], Any]) -> None:
+        """Register ``func`` for ``module_name`` (ignores duplicate registrations)."""
+        self._validate_module_name(module_name)
+        self._validate_loader(func)
 
         with self._lock:
             if module_name in self._module_loader_mapper:
@@ -46,8 +58,9 @@ class Loader:
 
     def load(self, module_name: str, func: Callable[[], Any] | None = None) -> Any:
         """Load ``module_name`` outside the registry lock (optionally registering ``func`` first)."""
-        if not module_name:
-            raise InternalException(ERROR_INVALID_MODULE_NAME)
+        self._validate_module_name(module_name)
+        if func is not None:
+            self._validate_loader(func)
 
         with self._lock:
             if func is not None and module_name not in self._module_loader_mapper:

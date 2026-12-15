@@ -66,3 +66,46 @@ def test_invalid_params():
 
     with pytest.raises(InternalException, match="invalid retry interval"):
         retry.run(func=hello_world, retry_interval=-1)
+
+
+def test_retry_accepts_partial_and_mypy_rejects_non_zero_arg(tmp_path):
+    from functools import partial
+
+    from mypy import api
+
+    def combine(prefix: str, count: int = 1, *, suffix: str = "!") -> str:
+        return f"{prefix}:{count}{suffix}"
+
+    assert retry.run(partial(combine, "ok", count=2, suffix="."), retry_times=1, retry_interval=0) == "ok:2."
+    assert retry.run(hello_world, retry_times=1, retry_interval=0.0) == "Hello, world!"
+
+    with pytest.raises(InternalException, match="invalid retry times"):
+        retry.run(hello_world, retry_times=True)  # type: ignore[arg-type]
+
+    with pytest.raises(InternalException, match="invalid retry interval"):
+        retry.run(hello_world, retry_interval=True)  # type: ignore[arg-type]
+
+    for bad_interval in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(InternalException, match="invalid retry interval"):
+            retry.run(hello_world, retry_interval=bad_interval)
+
+    mypy_cfg = tmp_path / "mypy.ini"
+    mypy_cfg.write_text("[mypy]\n", encoding="utf-8")
+    out, err, rc = api.run(
+        [
+            "--config-file",
+            str(mypy_cfg),
+            "--show-error-codes",
+            "-c",
+            (
+                "from functools import partial\n"
+                "from pypepper.common.utils import retry\n"
+                "def needs_two(a: int, b: str) -> str:\n"
+                "    return f'{a}:{b}'\n"
+                "_ok = retry.run(partial(needs_two, 1, 'x'), retry_times=1, retry_interval=0)\n"
+                "_bad = retry.run(needs_two, retry_times=1, retry_interval=0)\n"
+            ),
+        ]
+    )
+    assert rc == 1, err
+    assert "arg-type" in out

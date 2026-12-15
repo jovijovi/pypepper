@@ -97,3 +97,53 @@ def test_mongodb_rejects_empty_alias():
         mongodb.connect(mongodb.Config(uri="mongodb://u:p@localhost:27017/app", alias="  "))
     with pytest.raises(ValueError, match="alias"):
         mongodb.close("")
+
+
+@pytest.mark.parametrize(
+    "bad_uri",
+    [
+        "postgres://u:p@localhost/app",
+        "mongodb+evil://u:p@localhost/app",
+        "mongodb://u:p@localhost/app\n",
+        " mongodb://u:p@localhost/app",
+        "mongodb://u:p@localhost/my db",
+        "   ",
+        False,
+        0,
+        123,
+    ],
+)
+def test_mongodb_rejects_malformed_or_wrong_scheme_uri(bad_uri):
+    with pytest.raises(ValueError, match="uri"):
+        mongodb.connect(mongodb.Config(uri=bad_uri, username="u", password="p", host="localhost", db="app"))
+
+
+def test_mongodb_ping_handles_ok_and_failure(monkeypatch):
+    from mongoengine.connection import ConnectionFailure
+
+    class _FakeAdmin:
+        def __init__(self, fail: bool = False) -> None:
+            self.fail = fail
+            self.commands: list[str] = []
+
+        def command(self, name: str) -> dict[str, int]:
+            self.commands.append(name)
+            if self.fail:
+                raise ConnectionFailure("down")
+            return {"ok": 1}
+
+    class _FakeClient:
+        def __init__(self, fail: bool = False) -> None:
+            self.admin = _FakeAdmin(fail=fail)
+
+    ok_client = _FakeClient(fail=False)
+    monkeypatch.setattr(mongodb, "get_connection", lambda *, alias: ok_client)
+    assert mongodb.ping() is True
+    assert ok_client.admin.commands == ["ping"]
+
+    bad_client = _FakeClient(fail=True)
+    monkeypatch.setattr(mongodb, "get_connection", lambda *, alias: bad_client)
+    assert mongodb.ping("custom") is False
+
+    with pytest.raises(ValueError, match="alias"):
+        mongodb.ping("  ")

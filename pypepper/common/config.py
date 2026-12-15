@@ -118,17 +118,18 @@ class Config:
 
     def __init__(self) -> None:
         self._lock = RLock()
+        self._load_lock = RLock()
         self._setting: Any = None
         self._deferred_durable_job_store_backend: str | None = None
 
     def reset(self) -> None:
         """Clear loaded YAML settings and deferred backend state."""
-        with self._lock:
+        with self._load_lock, self._lock:
             self._setting = None
             self._deferred_durable_job_store_backend = None
 
-    def _get_parser(self, **parser_kwargs: Any) -> argparse.ArgumentParser:
-        parser = argparse.ArgumentParser(**parser_kwargs)
+    def _get_parser(self) -> argparse.ArgumentParser:
+        parser = argparse.ArgumentParser(add_help=False)
         parser.add_argument(
             "-c",
             "--config",
@@ -159,10 +160,14 @@ class Config:
             raise ValueError(f"Config YAML root must be a mapping, got {type(raw_loaded).__name__}")
         setting = Box(raw_loaded)
 
-        with self._lock:
-            self._setting = setting
+        with self._load_lock:
+            from pypepper.common.tracing import setup as tracing_setup
 
-            # Apply log config safely (level and/or colorize may be omitted).
+            # Configure tracing before mutating in-memory config/log state so
+            # missing [tracing] extras or setup errors never leave partial writes,
+            # and slow OTLP flushes do not block concurrent get_yml_config() reads.
+            tracing_setup.setup_from_config(setting)
+
             log_cfg = getattr(setting, "log", None)
             if log_cfg is not None:
                 level = getattr(log_cfg, "level", None)
@@ -172,10 +177,25 @@ class Config:
                 if colorize is not None:
                     log.set_colorize(bool(colorize))
 
-            from pypepper.common.tracing import setup_from_config
+            deferred_backend = self._declared_durable_job_store_backend(setting)
+            with self._lock:
+                self._setting = setting
+                self._deferred_durable_job_store_backend = deferred_backend
 
-            setup_from_config(setting)
-            self.refresh_scheduler_job_store_deferred()
+    @staticmethod
+    def _declared_durable_job_store_backend(yml: Any) -> str | None:
+        if yml is None or not hasattr(yml, "scheduler") or yml.scheduler is None:
+            return None
+        job_store = getattr(yml.scheduler, "jobStore", None)
+        if job_store is None:
+            return None
+        backend = getattr(job_store, "backend", None)
+        if backend is None:
+            return None
+        name = str(backend).strip().lower()
+        if name in ("", "memory"):
+            return None
+        return str(backend)
 
     def refresh_scheduler_job_store_deferred(self) -> None:
         """
@@ -185,20 +205,7 @@ class Config:
         and ``load_config``). Memory / missing backends clear the flag.
         """
         with self._lock:
-            self._deferred_durable_job_store_backend = None
-            yml = self.get_yml_config()
-            if yml is None or not hasattr(yml, "scheduler") or yml.scheduler is None:
-                return
-            job_store = getattr(yml.scheduler, "jobStore", None)
-            if job_store is None:
-                return
-            backend = getattr(job_store, "backend", None)
-            if backend is None:
-                return
-            name = str(backend).strip().lower()
-            if name in ("", "memory"):
-                return
-            self._deferred_durable_job_store_backend = str(backend)
+            self._deferred_durable_job_store_backend = self._declared_durable_job_store_backend(self._setting)
 
     def mark_scheduler_job_store_applied(self) -> None:
         """Clear the deferred durable jobStore flag (called after setup/configure)."""
@@ -226,11 +233,18 @@ class Config:
             "before persisting jobs"
         )
 
-    def get_yml_config(self) -> YmlConfig:
-        """Return the active loaded YAML configuration tree."""
+    def get_yml_config(self) -> YmlConfig | None:
+        """Return the active loaded YAML configuration tree, or ``None`` if unloaded."""
         with self._lock:
             # Runtime holds a populated Box after load_config(), else None.
-            return cast(YmlConfig, self._setting)
+            return cast(YmlConfig | None, self._setting)
+
+    def require_yml_config(self) -> YmlConfig:
+        """Return the active loaded YAML configuration tree or raise ``RuntimeError``."""
+        yml = self.get_yml_config()
+        if yml is None:
+            raise RuntimeError("YAML configuration is not loaded")
+        return yml
 
 
 config = Config()

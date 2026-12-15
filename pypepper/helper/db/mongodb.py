@@ -6,12 +6,22 @@ from abc import ABCMeta
 
 from mongoengine import DEFAULT_CONNECTION_NAME, disconnect
 from mongoengine import connect as connect_db
+from mongoengine.connection import ConnectionFailure, get_connection
+from pymongo.errors import PyMongoError
 
 from pypepper.helper.db.interfaces import IConfig
+from pypepper.helper.db.uri import validate_uri
 
 
 class Config(IConfig, metaclass=ABCMeta):
-    """MongoDB / mongoengine connection configuration."""
+    """
+    MongoDB / mongoengine connection configuration.
+
+    Note: ``auth_source`` defaults to ``"admin"`` for compatibility with cluster
+    admin accounts. For database-scoped users (including the local ``devenv`` user
+    ``test`` in database ``test``), set ``auth_source`` to the target database name
+    or pass an explicit ``uri``.
+    """
 
     auth_source: str = "admin"
 
@@ -54,9 +64,9 @@ def _validate_alias(alias: object) -> str:
 
 def _connect_kwargs(cfg: Config) -> dict[str, object]:
     kwargs: dict[str, object]
-    if cfg.uri:
+    if cfg.uri is not None and cfg.uri != "":
         kwargs = {
-            "host": cfg.uri,
+            "host": validate_uri(cfg.uri, backend="mongodb", allowed_schemes=("mongodb", "mongodb+srv")),
             "uuidRepresentation": cfg.uuid_representation,
         }
     elif cfg.username and cfg.password and cfg.host and cfg.db:
@@ -84,6 +94,17 @@ def connect(cfg: Config) -> None:
         raise ValueError("invalid database config")
 
     connect_db(**_connect_kwargs(cfg))
+
+
+def ping(alias: str = DEFAULT_CONNECTION_NAME) -> bool:
+    """Verify MongoDB connectivity via ``ping``; returns ``False`` if disconnected or broken."""
+    validated_alias = _validate_alias(alias)
+    try:
+        client = get_connection(alias=validated_alias)
+        client.admin.command("ping")
+        return True
+    except (ConnectionFailure, PyMongoError):
+        return False
 
 
 def close(alias: str = DEFAULT_CONNECTION_NAME) -> None:

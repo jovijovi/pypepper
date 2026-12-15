@@ -39,7 +39,10 @@ class SSEConnectionLimitError(InternalException):
 
 def _sse_config_value(name: str, default: T) -> T:
     try:
-        sse = config.get_yml_config().sse
+        yml = config.get_yml_config()
+        if yml is None:
+            return default
+        sse = yml.sse
         value = getattr(sse, name, None)
         return default if value is None else cast(T, value)
     except Exception:

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import atexit
-import contextlib
+import inspect
 import threading
-from collections.abc import Iterator
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any, Protocol
 
 from pypepper.common._optional import load_optional_module, missing_extra_error
@@ -79,15 +78,16 @@ class _NoOpSpan:
 class _NoOpTracer:
     """Lightweight no-op tracer used when OpenTelemetry is not installed."""
 
-    @contextlib.contextmanager
-    def start_as_current_span(self, name: str, *args: Any, **kwargs: Any) -> Iterator[_NoOpSpan]:
-        yield _NoOpSpan()
+    def start_as_current_span(self, name: str, *args: Any, **kwargs: Any) -> AbstractContextManager[_NoOpSpan]:
+        return nullcontext(_NOOP_SPAN)
 
     def start_span(self, name: str, *args: Any, **kwargs: Any) -> _NoOpSpan:
-        return _NoOpSpan()
+        return _NOOP_SPAN
 
 
+_NOOP_SPAN = _NoOpSpan()
 _NOOP_TRACER: TracerLike = _NoOpTracer()
+_DEFAULT_FLUSH_TIMEOUT_MILLIS = 2000
 
 _setup_lock = threading.RLock()
 _provider: TracerProvider | None = None
@@ -126,6 +126,25 @@ def _install_provider(provider: TracerProvider) -> None:
     _provider = provider
 
 
+def _force_flush_bounded(provider: Any) -> None:
+    """Call ``provider.force_flush`` with a bounded timeout when supported."""
+    force_flush = getattr(provider, "force_flush", None)
+    if not callable(force_flush):
+        return
+    accepts_timeout = False
+    try:
+        params = inspect.signature(force_flush).parameters
+        accepts_timeout = "timeout_millis" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        accepts_timeout = False
+    if accepts_timeout:
+        force_flush(timeout_millis=_DEFAULT_FLUSH_TIMEOUT_MILLIS)
+    else:
+        force_flush()
+
+
 def shutdown() -> None:
     """Flush and shut down the PyPepper-configured TracerProvider, if any."""
     global _provider, _record_query
@@ -141,12 +160,14 @@ def shutdown() -> None:
         _provider = None
         try:
             try:
-                provider.force_flush()
+                _force_flush_bounded(provider)
             finally:
                 provider.shutdown()
         finally:
             _allow_tracer_provider_override()
             _otel_trace.set_tracer_provider(_otel_trace.NoOpTracerProvider())
+            # Leave the OpenTelemetry set-once gate open so host apps can still register a provider.
+            _otel_trace._TRACER_PROVIDER_SET_ONCE = Once()
 
 
 def setup_from_config(yml_config: Any | None = None) -> None:
@@ -191,7 +212,7 @@ def setup_from_config(yml_config: Any | None = None) -> None:
         otlp_cfg = getattr(tracing_cfg, "otlp", None)
         otlp_enabled = bool(getattr(otlp_cfg, "enabled", False)) if otlp_cfg is not None else False
         otlp_endpoint = (
-            getattr(otlp_cfg, "endpoint", None) if otlp_cfg is not None else None
+            str(getattr(otlp_cfg, "endpoint", None) or "").strip() if otlp_cfg is not None else ""
         ) or "http://127.0.0.1:4318"
         batch_raw = getattr(otlp_cfg, "batch", None) if otlp_cfg is not None else None
         otlp_batch = True if batch_raw is None else bool(batch_raw)

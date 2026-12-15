@@ -43,7 +43,7 @@ def _should_translate_missing(exc: ModuleNotFoundError) -> bool:
     if not missing_name:
         return False
     root = missing_name.split(".", 1)[0]
-    return root not in _INTERNAL_OR_CORE_ROOTS
+    return root not in _INTERNAL_OR_CORE_ROOTS and root not in sys.stdlib_module_names
 
 
 def load_optional_module(

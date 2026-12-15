@@ -86,5 +86,10 @@ def test_hash_algorithms_mapping_is_immutable():
         hash_algorithms["md5"] = object()  # type: ignore[index,assignment]
 
 
+def test_get_hash_algorithm_rejects_non_string():
+    with pytest.raises(InternalException):
+        get_hash_algorithm(None)  # type: ignore[arg-type]
+
+
 if __name__ == "__main__":
     pytest.main()

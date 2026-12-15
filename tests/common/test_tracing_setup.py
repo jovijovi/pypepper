@@ -299,3 +299,56 @@ def test_setup_otlp_defaults_to_batch_processor_and_supports_simple_override():
     assert any(isinstance(p, SimpleSpanProcessor) for p in processors)
     assert not any(isinstance(p, BatchSpanProcessor) for p in processors)
     shutdown()
+
+
+def test_shutdown_allows_host_to_register_provider_afterwards():
+    setup_from_config(
+        SimpleNamespace(
+            tracing=SimpleNamespace(
+                enabled=True,
+                serviceName="pypepper-tmp",
+                console=True,
+                otlp=SimpleNamespace(enabled=False),
+            )
+        )
+    )
+    shutdown()
+    assert isinstance(trace.get_tracer_provider(), trace.NoOpTracerProvider)
+
+    host_provider = TracerProvider()
+    trace.set_tracer_provider(host_provider)
+    try:
+        assert trace.get_tracer_provider() is host_provider
+    finally:
+        host_provider.shutdown()
+        tracing_setup._allow_tracer_provider_override()
+        trace.set_tracer_provider(trace.NoOpTracerProvider())
+
+
+def test_shutdown_passes_bounded_timeout_when_supported_and_whitespace_otlp_endpoint():
+    flush_calls: list[dict[str, object]] = []
+
+    class _TimeoutAwareProvider:
+        def force_flush(self, timeout_millis: int = 30000) -> bool:
+            flush_calls.append({"timeout_millis": timeout_millis})
+            return True
+
+        def shutdown(self) -> None:
+            pass
+
+    tracing_setup._provider = _TimeoutAwareProvider()  # type: ignore[assignment]
+    shutdown()
+    assert flush_calls == [{"timeout_millis": tracing_setup._DEFAULT_FLUSH_TIMEOUT_MILLIS}]
+
+    setup_from_config(
+        SimpleNamespace(
+            tracing=SimpleNamespace(
+                enabled=True,
+                serviceName="ws-otlp",
+                console=False,
+                otlp=SimpleNamespace(enabled=True, endpoint="   "),
+            )
+        )
+    )
+    assert isinstance(trace.get_tracer_provider(), TracerProvider)
+    shutdown()

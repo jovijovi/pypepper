@@ -173,7 +173,10 @@ def _inject_demo_api_key_from_env() -> str | None:
     api_key = os.environ.get("PYPEPPER_SSE_API_KEY")
     if not api_key:
         return None
-    sse = config.get_yml_config().sse
+    yml = config.get_yml_config()
+    if yml is None:
+        return None
+    sse = yml.sse
     keys = list(sse.authentication.validKeys or [])
     if api_key not in keys:
         keys.append(api_key)
@@ -193,18 +196,19 @@ def main() -> None:
 
     # Load configuration
     config.load_config()
-    setup_job_store_from_config(config.get_yml_config())
+    yml = config.require_yml_config()
+    setup_job_store_from_config(yml)
     demo_key = _inject_demo_api_key_from_env()
 
     # Log SSE configuration
-    sse_config = config.get_yml_config().sse
+    sse_config = yml.sse
     log.info(f"Max connections: {sse_config.maxTotalConnections}")
     log.info(f"Authentication: {sse_config.authentication.enabled}")
     if not demo_key and sse_config.authentication.enabled:
         log.warn("No PYPEPPER_SSE_API_KEY set; validKeys is empty — SSE auth will reject requests")
 
     # Get HTTP server configuration
-    network_conf = config.get_yml_config().network
+    network_conf = yml.network
     port = network_conf.httpServer.port
 
     log.info(f"Starting SSE example server on port {port}")

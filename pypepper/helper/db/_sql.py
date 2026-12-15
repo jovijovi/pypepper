@@ -14,6 +14,8 @@ from sqlalchemy import Connection, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from pypepper.helper.db.uri import validate_uri
+
 
 @dataclass(frozen=True, slots=True)
 class _EngineEntry:
@@ -86,6 +88,22 @@ def require_discrete_sql_fields(cfg: Any) -> tuple[str, str, str, str]:
     return str(cfg.username), str(cfg.password), str(cfg.host), str(cfg.db)
 
 
+_ALLOWED_URI_SCHEMES: dict[str, tuple[str, ...]] = {
+    "mysql": ("mysql",),
+    "postgres": ("postgresql", "postgres"),
+}
+
+
+def validate_configured_uri(backend: str, uri: object) -> str:
+    """Validate an explicit URI string for control characters and matching backend scheme."""
+    return validate_uri(
+        uri,
+        backend=backend,
+        allowed_schemes=_ALLOWED_URI_SCHEMES.get(backend),
+        allow_driver_suffix=True,
+    )
+
+
 def connect_configured_sql(
     backend: str,
     cfg: Any,
@@ -95,8 +113,9 @@ def connect_configured_sql(
     """Validate ``cfg``, resolve its SQLAlchemy URI, and return a pooled Connection."""
     if not cfg:
         raise ValueError("invalid database config")
-    if cfg.uri:
-        return connect_sql(backend, cfg.uri, engine_factory)
+    if cfg.uri is not None and cfg.uri != "":
+        validated_uri = validate_configured_uri(backend, cfg.uri)
+        return connect_sql(backend, validated_uri, engine_factory)
     require_discrete_sql_fields(cfg)
     return connect_sql(backend, uri_builder(cfg), engine_factory)
 

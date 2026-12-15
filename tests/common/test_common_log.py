@@ -114,3 +114,81 @@ def test_set_log_level_and_colorize_thread_safe():
         log.set_colorize(orig_colorize)
     assert log_mod.default_log_filter.level == orig_level
     assert bool(log_mod.config["handlers"][0]["colorize"]) is orig_colorize
+
+
+def test_set_log_level_normalizes_case_and_warn_alias():
+    from pypepper.common.log import default_log_filter
+
+    try:
+        log.set_log_level("info")
+        assert default_log_filter.level == "INFO"
+
+        log.set_log_level(" warn ")
+        assert default_log_filter.level == "WARNING"
+
+        log.set_log_level("WARN")
+        assert default_log_filter.level == "WARNING"
+    finally:
+        log.set_log_level("TRACE")
+
+
+def test_stdout_proxy_respects_post_import_redirection(capsys):
+    log.set_log_level("INFO")
+    try:
+        log.info("stdout-redirect-marker")
+        log._logger.complete()
+        captured = capsys.readouterr()
+        assert "stdout-redirect-marker" in captured.out
+    finally:
+        log.set_log_level("TRACE")
+
+
+def test_request_id_avoids_calling_logger_init(monkeypatch):
+    def _fail_init(self) -> None:
+        raise AssertionError("Logger.__init__ must not run on per-request binding")
+
+    monkeypatch.setattr(Logger, "__init__", _fail_init)
+    bound = log.request_id("req-fast")
+    assert bound is not log
+    bound.info("fast-bound-log")
+    log._logger.complete()
+
+
+def test_set_log_level_ignores_non_string_and_stdout_proxy_handles_none_stdout(monkeypatch):
+    import sys
+
+    from pypepper.common.log import _stdout_proxy, default_log_filter
+
+    orig_level = default_log_filter.level
+    try:
+        log.set_log_level("INFO")
+        log.set_log_level(None)  # type: ignore[arg-type]
+        log.set_log_level(123)  # type: ignore[arg-type]
+        assert default_log_filter.level == "INFO"
+
+        monkeypatch.setattr(sys, "stdout", None)
+        assert _stdout_proxy.write("ignored") == 0
+        _stdout_proxy.flush()
+        assert _stdout_proxy.isatty() is False
+
+        class _WriteFlushOnly:
+            def __init__(self) -> None:
+                self.written: list[str] = []
+                self.flushed = False
+
+            def write(self, data: str) -> int:
+                self.written.append(data)
+                return len(data)
+
+            def flush(self) -> None:
+                self.flushed = True
+
+        minimal = _WriteFlushOnly()
+        monkeypatch.setattr(sys, "stdout", minimal)
+        assert _stdout_proxy.isatty() is False
+        assert _stdout_proxy.write("hi") == 2
+        _stdout_proxy.flush()
+        assert minimal.written == ["hi"]
+        assert minimal.flushed is True
+    finally:
+        log.set_log_level(str(orig_level))

@@ -102,7 +102,7 @@ def test_build_uri_blocks_parameter_and_fragment_injection():
     assert dict(my_parsed.query) == {"charset": "utf8mb4&init_command=evil"}
 
 
-@pytest.mark.parametrize("host_in", ["::1", "[::1]", "2001:db8::1", "[2001:db8::1]"])
+@pytest.mark.parametrize("host_in", ["::1", "[::1]", "2001:db8::1", "[2001:db8::1]", "fe80::1%eth0", "[fe80::1%eth0]"])
 def test_build_uri_formats_ipv6_hosts(host_in: str):
     expected_host = host_in.strip("[]")
     uri = build_postgres_uri(
@@ -132,6 +132,18 @@ def test_build_uri_formats_ipv6_hosts(host_in: str):
         {"host": "localhost\r\n", "port": 5432, "db": "app"},
         {"host": "[::1", "port": 5432, "db": "app"},
         {"host": "[not-ipv6]", "port": 5432, "db": "app"},
+        {"host": "a[b]c", "port": 5432, "db": "app"},
+        {"host": "a]b", "port": 5432, "db": "app"},
+        {"host": "[::1%]", "port": 5432, "db": "app"},
+        {"host": "[::1%foo:9999]", "port": 5432, "db": "app"},
+        {"host": "[::1%eth0%bad]", "port": 5432, "db": "app"},
+        {"host": "::1%", "port": 5432, "db": "app"},
+        {"host": "::1%foo?a=1", "port": 5432, "db": "app"},
+        {"host": "::1%foo#frag", "port": 5432, "db": "app"},
+        {"host": "::1%foo@evil", "port": 5432, "db": "app"},
+        {"host": "::1%a[b]c", "port": 5432, "db": "app"},
+        {"host": "fe80::1%foo:9999", "port": 5432, "db": "app"},
+        {"host": "::1%eth0%bad", "port": 5432, "db": "app"},
         {"host": "localhost", "port": 0, "db": "app"},
         {"host": "localhost", "port": 70000, "db": "app"},
         {"host": "localhost", "port": True, "db": "app"},
@@ -162,3 +174,16 @@ def test_build_mysql_uri_quotes_special_password():
     assert dict(parsed.query) == {"charset": "utf8mb4"}
     assert parsed.username == "u:ser"
     assert parsed.password == "p@ss/word space"
+
+
+def test_build_uri_ipv6_zone_and_space_query_encoding():
+    uri = build_postgres_uri(
+        username="u",
+        password="p",
+        host="[fe80::1%eth0]",
+        port=5432,
+        db="app",
+        sslmode="verify full",
+    )
+    assert "[fe80::1%eth0]:5432" in uri
+    assert "sslmode=verify%20full" in uri

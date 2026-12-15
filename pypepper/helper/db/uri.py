@@ -15,10 +15,51 @@ def _validate_no_control_chars(value: str, field: str) -> str:
     return value
 
 
+def validate_uri(
+    uri: object,
+    *,
+    backend: str,
+    allowed_schemes: tuple[str, ...] | None = None,
+    allow_driver_suffix: bool = False,
+) -> str:
+    """Validate an explicit DB URI for type, control chars, whitespace, and scheme."""
+    if not isinstance(uri, str) or not uri:
+        raise ValueError(f"invalid {backend} uri: expected non-empty string")
+    _validate_no_control_chars(uri, f"{backend} uri")
+    if any(ch.isspace() for ch in uri):
+        raise ValueError(f"invalid {backend} uri: whitespace is not allowed")
+    if allowed_schemes is not None:
+        scheme = uri.split("://", 1)[0].lower() if "://" in uri else ""
+        matched = scheme in allowed_schemes
+        if not matched and allow_driver_suffix and "+" in scheme:
+            matched = scheme.split("+", 1)[0] in allowed_schemes
+        if not matched:
+            raise ValueError(f"uri scheme {scheme!r} does not match backend {backend!r}")
+    return uri
+
+
 def _quote_component(value: str, field: str) -> str:
     _validate_no_control_chars(value, field)
     # RFC 3986 encoding preserves spaces as %20 instead of application/x-www-form-urlencoded '+'
     return quote(value, safe="")
+
+
+def _validate_ipv6_host(inner: str, original_host: str) -> str:
+    if any(ch in inner for ch in "/?#@\\[]"):
+        raise ValueError(f"invalid host characters: {original_host!r}")
+    if "%" in inner:
+        addr_part, zone = inner.split("%", 1)
+        if not zone or any(ch in zone for ch in "%:/?#@\\[]") or any(ch.isspace() for ch in zone):
+            raise ValueError(f"invalid IPv6 zone in host: {original_host!r}")
+    else:
+        addr_part = inner
+    try:
+        addr = ipaddress.ip_address(addr_part)
+    except ValueError as exc:
+        raise ValueError(f"invalid IPv6 host: {original_host!r}") from exc
+    if not isinstance(addr, ipaddress.IPv6Address):
+        raise ValueError(f"bracketed host must be IPv6: {original_host!r}")
+    return f"[{inner}]"
 
 
 def _format_host(host: str) -> str:
@@ -29,17 +70,7 @@ def _format_host(host: str) -> str:
     if host.startswith("[") or host.endswith("]"):
         if not (host.startswith("[") and host.endswith("]")):
             raise ValueError(f"invalid bracketed host: {host!r}")
-        inner = host[1:-1]
-        if any(ch in inner for ch in "/?#@\\"):
-            raise ValueError(f"invalid host characters: {host!r}")
-        addr_part = inner.split("%", 1)[0]
-        try:
-            addr = ipaddress.ip_address(addr_part)
-        except ValueError as exc:
-            raise ValueError(f"invalid IPv6 host: {host!r}") from exc
-        if not isinstance(addr, ipaddress.IPv6Address):
-            raise ValueError(f"bracketed host must be IPv6: {host!r}")
-        return f"[{inner}]"
+        return _validate_ipv6_host(host[1:-1], host)
 
     bare_addr: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
     try:
@@ -47,9 +78,9 @@ def _format_host(host: str) -> str:
     except ValueError:
         bare_addr = None
     if isinstance(bare_addr, ipaddress.IPv6Address):
-        return f"[{host}]"
+        return _validate_ipv6_host(host, host)
 
-    if any(ch in host for ch in "/?#@:\\"):
+    if any(ch in host for ch in "/?#@:\\[]"):
         raise ValueError(f"invalid host characters: {host!r}")
     return host
 
@@ -85,7 +116,7 @@ def _build_sql_uri(
             _validate_no_control_chars(k, "query key"): _validate_no_control_chars(v, f"query parameter {k}")
             for k, v in query_params.items()
         }
-        return f"{uri}?{urlencode(cleaned)}"
+        return f"{uri}?{urlencode(cleaned, quote_via=quote)}"
     return uri
 
 

@@ -15,6 +15,8 @@ from typing import Any, NoReturn
 
 from pypepper.common.log import log
 
+_WAIT_SLICE_SECONDS = 0.05
+
 signals: list[signal.Signals] = [
     signal.SIGINT,
     signal.SIGTERM,
@@ -75,12 +77,12 @@ class _SignalSafeEvent(threading.Event):
                 while not self._flag_val:
                     if deadline is None:
                         # Bounded slice ensures a rare 1ns signal race on _state_lock still wakes promptly.
-                        self._state_cond.wait(timeout=0.05)
+                        self._state_cond.wait(timeout=_WAIT_SLICE_SECONDS)
                     else:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             break
-                        self._state_cond.wait(timeout=remaining)
+                        self._state_cond.wait(timeout=min(remaining, _WAIT_SLICE_SECONDS))
                 return self._flag_val
             finally:
                 self._flush_missed_notify_locked()
@@ -186,38 +188,42 @@ def handler(signal_number: int, frame: types.FrameType | None) -> None:
     raise SystemExit(0)
 
 
+def _restore_signal_handlers_locked(
+    pairs: list[tuple[signal.Signals, Any]],
+    *,
+    suppress_errors: tuple[type[BaseException], ...],
+) -> None:
+    """Restore recorded signal handlers under ``_hooks_lock`` safely (skips ``None``)."""
+    for sig, prev in pairs:
+        if prev is not None:
+            with contextlib.suppress(*suppress_errors):
+                signal.signal(sig, prev)
+        _previous_handlers.pop(sig, None)
+
+
 def handle_signals() -> None:
     """Register signal handlers and ensure shutdown hooks run on normal process exit."""
     newly_set: list[tuple[signal.Signals, Any]] = []
-    added_keys: list[signal.Signals] = []
-    try:
-        for sig in signals:
-            prev = signal.signal(sig, handler)
-            if prev is not handler:
-                newly_set.append((sig, prev))
-                if sig not in _previous_handlers:
-                    _previous_handlers[sig] = prev
-                    added_keys.append(sig)
-    except BaseException:
-        for sig, prev in reversed(newly_set):
-            with contextlib.suppress(Exception):
-                signal.signal(sig, prev)
-        for sig in added_keys:
-            _previous_handlers.pop(sig, None)
-        raise
-
     with _hooks_lock:
+        try:
+            for sig in signals:
+                prev = signal.signal(sig, handler)
+                if prev is not handler:
+                    newly_set.append((sig, prev))
+                    if sig not in _previous_handlers:
+                        _previous_handlers[sig] = prev
+        except BaseException:
+            _restore_signal_handlers_locked(list(reversed(newly_set)), suppress_errors=(Exception,))
+            raise
+
         _ensure_atexit_registered()
 
 
 def reset_shutdown_state() -> None:
     """Reset shutdown state, hooks, atexit registration, and restored signal handlers (tests)."""
     global _atexit_registered, _hooks_executed, _last_signal, _shutting_down
-    for sig, prev in list(_previous_handlers.items()):
-        with contextlib.suppress(ValueError):
-            signal.signal(sig, prev)
-            _previous_handlers.pop(sig, None)
     with _hooks_lock:
+        _restore_signal_handlers_locked(list(_previous_handlers.items()), suppress_errors=(ValueError, TypeError))
         if _atexit_registered:
             atexit.unregister(run_shutdown_hooks)
             _atexit_registered = False

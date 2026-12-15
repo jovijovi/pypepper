@@ -120,7 +120,7 @@ def parse_unix_timestamp(
     return _format_iso8601(dt)
 
 
-def sleep(ms: int = 0, second: int = 0, minute: int = 0, hour: int = 0, day: int = 0) -> None:
+def sleep(ms: float = 0, second: float = 0, minute: float = 0, hour: float = 0, day: float = 0) -> None:
     """
     Delay execution for a given number of ms/seconds/minutes/hours/days
     :param ms: Millisecond

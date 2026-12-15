@@ -44,7 +44,10 @@ DEFAULT_SSE_HEADERS: Final[Mapping[str, str]] = MappingProxyType(
 
 def _stream_timeout_seconds() -> float:
     try:
-        value = config.get_yml_config().sse.streamTimeoutSeconds
+        yml = config.get_yml_config()
+        if yml is None:
+            return 30.0
+        value = yml.sse.streamTimeoutSeconds
         return float(value) if value is not None else 30.0
     except Exception:
         return 30.0

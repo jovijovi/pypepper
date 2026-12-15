@@ -56,7 +56,7 @@ def _read_uvicorn_network_options() -> tuple[int, Any | None]:
     timeout_graceful = DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT
     forwarded_allow_ips: Any | None = None
     try:
-        network_conf = config.get_yml_config().network
+        network_conf = config.require_yml_config().network
     except Exception:
         return timeout_graceful, forwarded_allow_ips
 
@@ -109,7 +109,7 @@ def run_without_tls(port: int, handlers_: ITaskHandler | None, host: str = "0.0.
 
 
 def run_with_tls(port: int, handlers_: ITaskHandler | None, host: str = "0.0.0.0") -> None:
-    network_conf = config.get_yml_config().network
+    network_conf = config.require_yml_config().network
     https = network_conf.httpsServer
     cert_file = getattr(https, "certFile", None) or ""
     key_file = getattr(https, "keyFile", None) or ""
@@ -136,7 +136,7 @@ def run_with_tls(port: int, handlers_: ITaskHandler | None, host: str = "0.0.0.0
 
 
 def run(handlers_: ITaskHandler | None = None) -> None:
-    network_conf = config.get_yml_config().network
+    network_conf = config.require_yml_config().network
     host = getattr(network_conf, "ip", None) or "0.0.0.0"
     if network_conf.httpServer.enable and network_conf.httpsServer.enable:
         raise RuntimeError("Both httpServer and httpsServer are enabled; enable only one")

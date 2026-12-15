@@ -102,5 +102,17 @@ def test_cache_falsy_keys_are_readable():
     assert c2.get(0) == "false"
 
 
+def test_new_cache_forwards_maxsize_and_ttl():
+    c = cache.new_cache(maxsize=2, ttl=5)
+    assert c.maxsize == 2
+    assert c.ttl == 5
+    c.set("a", 1)
+    c.set("b", 2)
+    c.set("c", 3)
+    assert len(c) == 2
+    assert c.get("a") is None
+    assert c.get("c") == 3
+
+
 if __name__ == "__main__":
     pytest.main()

@@ -203,3 +203,12 @@ def test_pep562_packages_reject_unknown_attributes_in_mypy(tmp_path):
         "_ = (h.mysql, db.postgres, net.server, http.server, sse.SSEEvent, tr.TracingMiddleware)\n",
     )
     assert ok_rc == 0, ok_out or ok_err
+
+
+def test_stdlib_missing_module_is_not_masked_as_missing_extra(monkeypatch):
+    def _stdlib_boom(_name: str):
+        raise ModuleNotFoundError("No module named 'sqlite3'", name="sqlite3")
+
+    monkeypatch.setattr(importlib, "import_module", _stdlib_boom)
+    with pytest.raises(ModuleNotFoundError, match="sqlite3"):
+        _optional.load_optional_module("pypepper.helper.db.mysql", "sql")

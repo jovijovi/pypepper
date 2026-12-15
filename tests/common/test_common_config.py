@@ -503,3 +503,113 @@ def test_config_load_and_read_are_thread_safe(tmp_path):
         assert errors == []
     finally:
         log.set_log_level("TRACE")
+
+
+def test_load_config_failure_does_not_tear_state(tmp_path, monkeypatch):
+    from pypepper.common.config import Config
+    from pypepper.common.log import default_log_filter, log
+    from pypepper.common.tracing import setup as tracing_setup
+
+    good_cfg = tmp_path / "good.yaml"
+    good_cfg.write_text("log:\n  level: INFO\ncustom:\n  env: prod\n", encoding="utf-8")
+
+    bad_cfg = tmp_path / "bad-tracing.yaml"
+    bad_cfg.write_text(
+        "log:\n  level: ERROR\nscheduler:\n  jobStore:\n    backend: postgres\ncustom:\n  env: broken\n",
+        encoding="utf-8",
+    )
+
+    local_cfg = Config()
+    local_cfg.load_config(str(good_cfg))
+    orig_level = default_log_filter.level
+
+    def _boom(_setting):
+        raise ImportError("simulated missing tracing extra")
+
+    monkeypatch.setattr(tracing_setup, "setup_from_config", _boom)
+    try:
+        with pytest.raises(ImportError, match="missing tracing extra"):
+            local_cfg.load_config(str(bad_cfg))
+        yml = local_cfg.get_yml_config()
+        assert yml is not None
+        assert yml.custom.env == "prod"
+        assert default_log_filter.level == orig_level
+        assert local_cfg._deferred_durable_job_store_backend is None
+    finally:
+        log.set_log_level("TRACE")
+
+
+def test_load_config_tracing_flush_does_not_block_readers(tmp_path, monkeypatch):
+    import threading
+
+    from pypepper.common.config import Config
+    from pypepper.common.tracing import setup as tracing_setup
+
+    cfg_a = tmp_path / "a.yaml"
+    cfg_a.write_text("custom:\n  which: a\n", encoding="utf-8")
+    cfg_b = tmp_path / "b.yaml"
+    cfg_b.write_text("custom:\n  which: b\n", encoding="utf-8")
+
+    local_cfg = Config()
+    local_cfg.load_config(str(cfg_a))
+
+    entered_setup = threading.Event()
+    release_setup = threading.Event()
+
+    def _slow_setup(_setting):
+        entered_setup.set()
+        assert release_setup.wait(timeout=2.0)
+
+    monkeypatch.setattr(tracing_setup, "setup_from_config", _slow_setup)
+
+    load_err: list[BaseException] = []
+
+    def _writer() -> None:
+        try:
+            local_cfg.load_config(str(cfg_b))
+        except BaseException as exc:
+            load_err.append(exc)
+
+    t = threading.Thread(target=_writer)
+    t.start()
+    try:
+        assert entered_setup.wait(timeout=1.0) is True
+        # Reader must still obtain existing config immediately without blocking on slow tracing setup.
+        read_done = threading.Event()
+
+        def _reader() -> None:
+            yml = local_cfg.get_yml_config()
+            assert yml is not None
+            assert yml.custom.which == "a"
+            read_done.set()
+
+        r = threading.Thread(target=_reader)
+        r.start()
+        assert read_done.wait(timeout=0.5) is True
+        r.join(timeout=1.0)
+    finally:
+        release_setup.set()
+        t.join(timeout=2.0)
+
+    assert load_err == []
+    yml = local_cfg.get_yml_config()
+    assert yml is not None
+    assert yml.custom.which == "b"
+
+
+def test_load_config_does_not_hijack_cli_help(monkeypatch, tmp_path):
+    cfg = tmp_path / "cli-help.yaml"
+    cfg.write_text("custom:\n  ok: true\n", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["prog", "--help", "-c", str(cfg)])
+    config.load_config()
+    yml = config.require_yml_config()
+    assert yml.custom.ok is True
+    _restore_memory_config()
+
+
+def test_require_yml_config_raises_when_unloaded():
+    from pypepper.common.config import Config
+
+    local_cfg = Config()
+    with pytest.raises(RuntimeError, match="not loaded"):
+        local_cfg.require_yml_config()

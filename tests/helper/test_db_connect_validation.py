@@ -268,3 +268,30 @@ def test_connect_reuses_engine_and_dispose_releases_pool(monkeypatch, mod, schem
     assert created[1].disposed == 1  # type: ignore[attr-defined]
     assert conn2.closed is False
     assert conn3.closed is False
+
+
+@pytest.mark.parametrize(
+    ("mod", "bad_uri"),
+    [
+        (postgres, "mysql+pymysql://u:p@localhost/app"),
+        (mysql, "postgresql+psycopg://u:p@localhost/app"),
+        (postgres, "postgresql+psycopg://u:p@localhost/app\r\n"),
+        (postgres, "postgresql+psycopg://u:p@localhost/my db"),
+        (mysql, " mysql+pymysql://u:p@localhost/app"),
+        (postgres, "   "),
+        (mysql, False),
+        (postgres, 0),
+        (postgres, 123),
+    ],
+)
+def test_connect_rejects_mismatched_or_malformed_cfg_uri(mod, bad_uri):
+    with pytest.raises(ValueError, match="uri"):
+        mod.connect(mod.Config(uri=bad_uri, username="u", password="p", host="localhost", db="app"))
+
+
+def test_validate_configured_uri_custom_backend_checks_control_chars():
+    from pypepper.helper.db._sql import validate_configured_uri
+
+    assert validate_configured_uri("sqlite", "sqlite:///app.db") == "sqlite:///app.db"
+    with pytest.raises(ValueError, match="control character"):
+        validate_configured_uri("sqlite", "sqlite:///app\n.db")

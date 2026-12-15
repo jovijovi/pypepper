@@ -474,3 +474,11 @@ def test_fixed_window_rate_limit_in_window_hit_does_not_reorder_oldest_window(mo
     now[0] = 30.0
     assert SSESecurityManager.check_rate_limit("c3") is True
     assert list(sse_security._rate_limit_buckets.keys()) == ["rate_limit:c2", "rate_limit:c3"]
+
+
+def test_sse_security_raises_runtime_error_when_config_unloaded(monkeypatch):
+    monkeypatch.setattr(config, "get_yml_config", lambda: None)
+    with pytest.raises(RuntimeError, match="not loaded"):
+        SSESecurityManager.validate_api_key("any-key")
+    with pytest.raises(RuntimeError, match="not loaded"):
+        SSESecurityManager.check_rate_limit("any-client")
