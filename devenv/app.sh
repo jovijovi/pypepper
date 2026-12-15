@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
-set -e
+set -euo pipefail
 
-COMMAND=${1}
+COMMAND=${1:-}
 
 # Print the usage message
 function printHelp() {
@@ -33,4 +33,4 @@ fi
 
 echo "## Done."
 
-docker ps|grep pypepper
+docker ps --filter "name=pypepper"

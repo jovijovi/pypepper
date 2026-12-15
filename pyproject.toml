@@ -91,7 +91,8 @@ dev = [
     "coverage==7.18.0",
     # Starlette 1.6 TestClient requires httpx2; the httpx fallback warns.
     "httpx2>=2.18.1",
-    "mkdocs-material>=9.8.2",
+    # Material for MkDocs 9.x reaches EOL 2027-05-05; cap <10 until Zensical migration.
+    "mkdocs-material>=9.8.2,<10",
     "mkdocstrings[python]>=1.0.8",
     "mypy==2.4.1",
     "packaging==26.4",

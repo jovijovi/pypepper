@@ -177,7 +177,10 @@ dmypy.json
 cython_debug/
 
 ### Builds
+.git
 .github
+.ruff_cache/
+.tmp/
 
 ### Documents
 /docs

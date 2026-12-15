@@ -14,7 +14,7 @@
 - `make docs` / `make docs-serve`: build or preview the MkDocs Material site (`mkdocs build --strict`). Published at https://jovijovi.github.io/pypepper/ (GitHub Pages from `main`).
 - `make build`: run `build-prepare`, `scripts/build.py`, and emit `dist/git.json` version metadata.
 - `make docker`: build and tag a local Docker image (`pypepper:latest` plus versioned tag).
-- `make clean`: remove `dist/`, `.pytest_cache`, and `.coverage`.
+- `make clean`: remove `dist/`, `site/`, `git.json`, `coverage.xml`, `.pytest_cache`, and `.coverage`.
 - CI runs a dedicated lint/docs job first; the test matrix uses `docker compose -f devenv/ci.yaml up -d` for service-backed cases.
 
 ## Coding Style & Naming Conventions

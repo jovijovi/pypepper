@@ -8,33 +8,41 @@ from pathlib import Path
 RUNTIME_DIRS = ("conf", "pypepper", "example")
 
 
+def _remove_path(path: Path) -> None:
+    """Remove an existing file, symlink, or directory tree at ``path``."""
+    if not (path.exists() or path.is_symlink()):
+        return
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
 def build_dist(root: Path = Path(".")) -> Path:
     """Populate ``root/dist`` with runtime sources and optional ``.venv`` / ``git.json``."""
     dist_dir = root / "dist"
     for rel in RUNTIME_DIRS:
         src = root / rel
         dst = dist_dir / rel
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(src, dst)
+        _remove_path(dst)
+        shutil.copytree(src, dst, symlinks=True)
 
     venv_src = root / ".venv"
     venv_dst = dist_dir / ".venv"
+    _remove_path(venv_dst)
     if venv_src.is_dir():
-        if venv_dst.exists():
-            shutil.rmtree(venv_dst)
-        shutil.copytree(venv_src, venv_dst)
+        # Preserve interpreter symlinks instead of dereferencing system Python binaries.
+        shutil.copytree(venv_src, venv_dst, symlinks=True)
     else:
-        if venv_dst.exists():
-            shutil.rmtree(venv_dst)
         print("[BUILD] .venv not found; skipped (use `python -m build` for PyPI packages)")
 
     git_json_src = root / "git.json"
     git_json_dst = dist_dir / "git.json"
     if git_json_src.is_file():
+        _remove_path(git_json_dst)
         shutil.copy2(git_json_src, git_json_dst)
-    elif git_json_dst.exists() or git_json_dst.is_symlink():
-        git_json_dst.unlink()
+    else:
+        _remove_path(git_json_dst)
 
     return dist_dir
 
