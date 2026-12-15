@@ -1,4 +1,3 @@
-import math
 import secrets
 
 from pypepper.exceptions import InternalException
@@ -11,7 +10,7 @@ class Random:
 
     DEFAULT_ENTROPY = 64
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._random = secrets.SystemRandom()
 
     def rand_int_between(self, min_: int, max_: int) -> int:
@@ -100,15 +99,17 @@ class Random:
     @staticmethod
     def rand_int_seed(k: int) -> int:
         """
-        Generate a random integer based on the maximum number of integer digits
-        :param k: maximum number of integer digits
-        :return: a random integer
+        Generate a uniform random non-negative integer with at most ``k`` decimal digits.
+        :param k: maximum number of decimal digits (>= 1)
+        :return: random integer in ``[0, 10**k)``
         """
 
-        bits = int(math.pow(10, k - 1)).bit_length() + 1
-        return secrets.randbits(bits)
+        if not isinstance(k, int) or isinstance(k, bool) or k < 1:
+            raise InternalException("k must be a positive integer")
 
-    def rand_hex_seed(self):
+        return secrets.randbelow(10**k)
+
+    def rand_hex_seed(self) -> str:
         """
         Generate a random string based on the DEFAULT_ENTROPY
         :return: a random string in hex.

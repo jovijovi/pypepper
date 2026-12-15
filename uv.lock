@@ -1883,6 +1883,7 @@ dependencies = [
     { name = "loguru" },
     { name = "python-box" },
     { name = "pyyaml" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 
 [package.optional-dependencies]
@@ -1951,6 +1952,7 @@ requires-dist = [
     { name = "python-box", specifier = "~=8.1.0" },
     { name = "pyyaml", specifier = "~=6.0.4" },
     { name = "sqlalchemy", marker = "extra == 'sql'", specifier = "~=2.1.10" },
+    { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2024.1" },
     { name = "uvicorn", marker = "extra == 'http'", specifier = "~=0.56.0" },
 ]
 provides-extras = ["http", "sql", "mongo", "tracing", "all"]

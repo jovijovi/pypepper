@@ -53,3 +53,48 @@ def test_cache_set_new_ignores_params_on_hit():
     assert second is first
     assert first.maxsize == 8
     assert first.ttl == 30
+
+
+def test_cache_and_cache_set_clear_are_thread_safe():
+    cs = cache.new_cache_set()
+    shared = cs.new("race", maxsize=64, ttl=60)
+
+    # Direct MutableMapping operations are locked as well.
+    shared["k0"] = "v0"
+    assert shared.setdefault("k0", "ignored") == "v0"
+    assert shared.setdefault("k1", "v1") == "v1"
+    shared.update({"k2": "v2"}, k3="v3")
+    assert shared.currsize == 4
+    assert set(shared) == {"k0", "k1", "k2", "k3"}
+    assert set(shared.keys()) == {"k0", "k1", "k2", "k3"}
+    assert set(shared.values()) == {"v0", "v1", "v2", "v3"}
+    assert dict(shared.items()) == {"k0": "v0", "k1": "v1", "k2": "v2", "k3": "v3"}
+    assert "Cache(" in repr(shared)
+    assert len(shared) == 4
+    assert shared.pop("k0") == "v0"
+    assert shared.pop("missing", "fallback") == "fallback"
+
+    errors: list[BaseException] = []
+
+    def _worker(tid: int) -> None:
+        try:
+            for i in range(40):
+                c = cs.new("race")
+                key = f"k-{tid}-{i}"
+                c.set(key, i)
+                c.setdefault(f"sd-{tid}-{i}", i)
+                _ = c.get(key)
+                _ = key in c
+                _ = list(c)
+                _ = list(c.items())
+                _ = c.currsize
+                _ = repr(c)
+                if i % 10 == 0:
+                    cs.clear()
+        except BaseException as exc:
+            errors.append(exc)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(_worker, range(8)))
+
+    assert errors == []

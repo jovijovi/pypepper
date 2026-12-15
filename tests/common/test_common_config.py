@@ -420,3 +420,77 @@ def test_load_config_cli_path_and_bare_flag(monkeypatch, tmp_path):
     assert "True" not in opened[-1]
     assert not hasattr(yml, "custom") or getattr(getattr(yml, "custom", None), "marker", None) != "from-cli-path"
     assert hasattr(yml, "log") and hasattr(yml.log, "level")
+
+
+def test_load_empty_yaml_and_partial_log_without_colorize_and_service_info(tmp_path):
+    from typing import get_type_hints
+
+    from pypepper.common.config import YmlConfig
+    from pypepper.common.log import log
+
+    try:
+        # 1. Empty YAML / comment-only YAML loads empty mapping safely without BoxError.
+        empty_cfg = tmp_path / "empty.yaml"
+        empty_cfg.write_text("# comment only\n", encoding="utf-8")
+        config.load_config(str(empty_cfg))
+        assert dict(config.get_yml_config()) == {}
+
+        # 2. Non-mapping YAML root raises clear ValueError.
+        list_cfg = tmp_path / "list.yaml"
+        list_cfg.write_text("- item1\n- item2\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="mapping"):
+            config.load_config(str(list_cfg))
+
+        # 3. Partial `log:` omitting `colorize` applies level without raising BoxKeyError.
+        partial_log_cfg = tmp_path / "partial-log.yaml"
+        partial_log_cfg.write_text("log:\n  level: WARNING\n", encoding="utf-8")
+        config.load_config(str(partial_log_cfg))
+        from pypepper.common.log import default_log_filter
+
+        assert default_log_filter.level == "WARNING"
+
+        # 4. YmlConfig and ConfNetwork typed schemas include serviceInfo & graceful/proxy fields.
+        from pypepper.common.config import ConfNetwork
+
+        hints = get_type_hints(YmlConfig)
+        assert "serviceInfo" in hints
+        net_hints = get_type_hints(ConfNetwork)
+        assert "gracefulShutdownTimeoutSeconds" in net_hints
+        assert "forwardedAllowIps" in net_hints
+    finally:
+        _restore_memory_config()
+        log.set_log_level("TRACE")
+
+
+def test_config_load_and_read_are_thread_safe(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pypepper.common.config import Config
+    from pypepper.common.log import log
+
+    cfg_a = tmp_path / "a.yaml"
+    cfg_a.write_text("custom:\n  which: a\nlog:\n  level: INFO\n", encoding="utf-8")
+    cfg_b = tmp_path / "b.yaml"
+    cfg_b.write_text("custom:\n  which: b\nscheduler:\n  jobStore:\n    backend: postgres\n", encoding="utf-8")
+
+    local_cfg = Config()
+    errors: list[BaseException] = []
+
+    def _op(idx: int) -> None:
+        try:
+            if idx % 2 == 0:
+                local_cfg.load_config(str(cfg_a))
+                yml = local_cfg.get_yml_config()
+                assert yml is not None
+            else:
+                local_cfg.load_config(str(cfg_b))
+                local_cfg.ensure_scheduler_job_store_applied(using_default_memory_store=False)
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(_op, range(24)))
+        assert errors == []
+    finally:
+        log.set_log_level("TRACE")

@@ -61,5 +61,21 @@ def test_rand_hex_seed():
         assert len(result) == random.DEFAULT_ENTROPY * 2
 
 
+def test_rand_int_seed_covers_full_digit_range_and_large_k():
+    from pypepper.exceptions import InternalException
+
+    samples_2_digits = [random.rand_int_seed(2) for _ in range(400)]
+    assert all(0 <= val < 100 for val in samples_2_digits)
+    # Previously capped at [0, 31]; 400 uniform draws in [0, 100) reliably exceed 31.
+    assert any(val >= 32 for val in samples_2_digits)
+
+    big = random.rand_int_seed(350)
+    assert 0 <= big < 10**350
+
+    for bad in (0, -3, True):
+        with pytest.raises(InternalException, match="positive integer"):
+            random.rand_int_seed(bad)  # type: ignore[arg-type]
+
+
 if __name__ == '__main__':
     pytest.main()

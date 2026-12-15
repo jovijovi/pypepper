@@ -37,7 +37,7 @@ uv pip install -r requirements.txt
 
 **0.8.0** is a breaking release. Full notes: [CHANGELOG 0.8.0](https://github.com/jovijovi/pypepper/blob/main/CHANGELOG.md#080). Callers upgrading from 0.7.x must at least:
 
-- Install optional extras explicitly (`pip install "pypepper[all]"` or domain extras `[http]`, `[sql]`, `[mongo]`, `[tracing]`); bare `pip install pypepper` now installs only core dependencies (`cachetools`, `cryptography`, `loguru`, `python-box`, `pyyaml`) and replaces `arrow` with stdlib `datetime` + `zoneinfo`.
+- Install optional extras explicitly (`pip install "pypepper[all]"` or domain extras `[http]`, `[sql]`, `[mongo]`, `[tracing]`); bare `pip install pypepper` now installs only core dependencies (`cachetools`, `cryptography`, `loguru`, `python-box`, `pyyaml`, plus `tzdata` on Windows) and replaces `arrow` with stdlib `datetime` + `zoneinfo`.
 - Pass an explicit `replay_scope` to `sse_stream(...)` / `SSEConnectionManager.connect(...)` / `broadcast(...)` if you rely on `Last-Event-ID` replay (`None` disables shared replay by default), avoid CR/LF in SSE `event`/`id`/`comment` fields, and call `sse_security.reset_rate_limits()` in tests instead of replacing `_rate_limit_cache`.
 - Expect graceful signal shutdown (`SystemExit(0)` + `on_shutdown()` hooks instead of `os.abort()`), `TracingMiddleware` omitting `url.query` by default (`tracing.recordQuery: true` to opt in), and `BatchSpanProcessor` by default for OTLP HTTP export (`tracing.otlp.batch: false` for synchronous export).
 - Avoid ad-hoc attributes on `Event`/`Header`/`Payload`/`Data` (`__slots__` enforced; unknown `Payload` dict keys raise `ValueError`) and note that `FSM._transition` now passes empty `{}` contexts to handlers instead of omitting them.
