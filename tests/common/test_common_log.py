@@ -1,31 +1,30 @@
-import pytest
-
 from pypepper.common.log import Logger, log
 
 
 def test_request_id_does_not_mutate_global_logger():
     base = log.get_logger()
-    bound = log.request_id('req-isolation')
+    bound = log.request_id("req-isolation")
     assert bound is not log
     assert log.get_logger() is base
     # Bound logger should still expose logging methods
-    bound.info('isolated request log')
+    bound.info("isolated request log")
 
 
 def test_set_log_level():
-    log.set_log_level('INFO')
+    log.set_log_level("INFO")
     from pypepper.common.log import default_log_filter
-    assert default_log_filter.level == 'INFO'
-    log.set_log_level('TRACE')
-    assert default_log_filter.level == 'TRACE'
+
+    assert default_log_filter.level == "INFO"
+    log.set_log_level("TRACE")
+    assert default_log_filter.level == "TRACE"
 
 
 def test_logger_methods_callable():
-    log.trace('TRACE')
-    log.debug('DEBUG')
-    log.info('INFO')
-    log.warn('WARN')
-    log.error('ERROR')
+    log.trace("TRACE")
+    log.debug("DEBUG")
+    log.info("INFO")
+    log.warn("WARN")
+    log.error("ERROR")
     assert isinstance(log, Logger)
 
 
@@ -98,13 +97,20 @@ def test_set_log_level_and_colorize_thread_safe():
     orig_colorize = bool(log_mod.config["handlers"][0]["colorize"])
     try:
 
-        def _toggle(idx: int) -> None:
-            log.set_log_level("INFO" if idx % 2 == 0 else "TRACE")
+        def _toggle(idx: int) -> str:
+            target = "INFO" if idx % 2 == 0 else "TRACE"
+            log.set_log_level(target)
             log.set_colorize(idx % 2 == 0)
             log.info(f"concurrent-{idx}")
+            return str(log_mod.default_log_filter.level)
 
         with ThreadPoolExecutor(max_workers=6) as pool:
-            list(pool.map(_toggle, range(24)))
+            levels = list(pool.map(_toggle, range(24)))
+        assert len(levels) == 24
+        assert set(levels) <= {"INFO", "TRACE"}
+        assert log_mod._managed_handler_id is not None
     finally:
         log.set_log_level(str(orig_level))
         log.set_colorize(orig_colorize)
+    assert log_mod.default_log_filter.level == orig_level
+    assert bool(log_mod.config["handlers"][0]["colorize"]) is orig_colorize

@@ -35,8 +35,8 @@ build-prepare: clean
 
 lint:
 	@echo "[BUILD] Running ruff and mypy..."
-	"$(BIN_PREFIX)ruff" check pypepper scripts example
-	"$(BIN_PREFIX)ruff" format --check pypepper scripts example
+	"$(BIN_PREFIX)ruff" check pypepper scripts example tests
+	"$(BIN_PREFIX)ruff" format --check pypepper scripts example tests
 	"$(BIN_PREFIX)mypy" pypepper
 	"$(BIN_PREFIX)mypy" --explicit-package-bases scripts example
 

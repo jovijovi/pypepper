@@ -2,6 +2,7 @@ import asyncio
 import threading
 
 import pytest
+
 from pypepper.scheduler import events
 from pypepper.scheduler.channel import Channel
 from pypepper.scheduler.executor import CallableExecutor
@@ -186,17 +187,16 @@ async def test_concurrent_send_and_request_stop_are_atomic():
     """Successful enqueue and stop-reject are mutually exclusive."""
     for _ in range(50):
         chan = Channel()
-        send_ok = False
+        result = {"send_ok": False}
 
-        async def sender() -> None:
-            nonlocal send_ok
-            send_ok = await chan.send("item") == "ok"
+        async def sender(target: Channel = chan, state: dict[str, bool] = result) -> None:
+            state["send_ok"] = await target.send("item") == "ok"
 
-        async def stopper() -> None:
-            chan.request_stop()
+        async def stopper(target: Channel = chan) -> None:
+            target.request_stop()
 
         await asyncio.gather(sender(), stopper())
-        if send_ok:
+        if result["send_ok"]:
             assert chan.length() == 1
             assert await chan.receive() == "item"
             assert chan.length() == 0
@@ -213,13 +213,17 @@ def test_thread_send_and_request_stop_are_atomic():
         barrier = threading.Barrier(2)
         send_ok = {"v": False}
 
-        def sender() -> None:
-            barrier.wait(timeout=5)
-            send_ok["v"] = asyncio.run(chan.send("item")) == "ok"
+        def sender(
+            target: Channel = chan,
+            sync_barrier: threading.Barrier = barrier,
+            state: dict[str, bool] = send_ok,
+        ) -> None:
+            sync_barrier.wait(timeout=5)
+            state["v"] = asyncio.run(target.send("item")) == "ok"
 
-        def stopper() -> None:
-            barrier.wait(timeout=5)
-            chan.request_stop()
+        def stopper(target: Channel = chan, sync_barrier: threading.Barrier = barrier) -> None:
+            sync_barrier.wait(timeout=5)
+            target.request_stop()
 
         t_send = threading.Thread(target=sender)
         t_stop = threading.Thread(target=stopper)

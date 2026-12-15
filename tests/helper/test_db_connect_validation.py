@@ -118,26 +118,13 @@ def test_public_reexports():
 @pytest.mark.parametrize("driver", ["postgres", "mysql"])
 def test_helper_valueerror_survives_optimize(driver: str):
     """Missing discrete fields must raise ValueError even under PYTHONOPTIMIZE."""
-    import subprocess
-    import sys
+    from tests.support.optimize import assert_valueerror_under_optimize
 
-    code = (
-        f"from pypepper.helper.db import {driver}\n"
-        f"try:\n"
-        f"    {driver}.connect({driver}.Config(username='u', password='p', host='h', db=None))\n"
-        f"except ValueError as e:\n"
-        f"    assert 'db' in str(e)\n"
-        f"    raise SystemExit(0)\n"
-        f"raise SystemExit('expected ValueError')\n"
+    assert_valueerror_under_optimize(
+        f"from pypepper.helper.db import {driver}; "
+        f"{driver}.connect({driver}.Config(username='u', password='p', host='h', db=None))",
+        "db",
     )
-    result = subprocess.run(
-        [sys.executable, "-O", "-c", code],
-        capture_output=True,
-        text=True,
-        cwd=".",
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr or result.stdout
 
 
 @pytest.mark.parametrize("mod", [postgres, mysql])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from pypepper.scheduler.executor import CallableExecutor, ExecutorRegistry, executor_registry
 
 

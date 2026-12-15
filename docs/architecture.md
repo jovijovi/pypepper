@@ -101,4 +101,4 @@ HTTP requests and `Workflow.run` emit spans when enabled; Jaeger all-in-one is a
 
 ## Type checking
 
-`make lint` runs mypy on `pypepper/`, `scripts/`, and `example/`. Selected static paths (crypto, HTTP/SSE, scheduler including channel/executor/store, helper.db, event, fsm, and a few `common` utilities) additionally enable `disallow_untyped_defs` and `warn_return_any` via `[[tool.mypy.overrides]]` in `pyproject.toml`. Dynamic boundaries (config/`Box`, loguru) and third-party stubs remain on the looser global settings.
+`make lint` runs `ruff` on `pypepper/`, `scripts/`, `example/`, and `tests/`, and `mypy` on `pypepper/`, `scripts/`, and `example/`. Global settings in `pyproject.toml` enable `disallow_untyped_defs`, `warn_return_any`, `check_untyped_defs`, `no_implicit_optional`, and `ignore_missing_imports = false` across all `pypepper/` modules (only untyped third-party `mongoengine.*` keeps `ignore_missing_imports = true`). Lazy PEP 562 packages guard `__getattr__` / `__dir__` inside the `else:` branch of `if TYPE_CHECKING:` so static callers retain strict attribute checking while runtime imports stay lazy.

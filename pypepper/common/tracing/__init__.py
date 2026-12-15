@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pypepper.common._optional import LazyExport, make_lazy_getattr
+from pypepper.common._optional import LazyExport, make_lazy_accessors
 from pypepper.common.tracing.setup import (
     TracerLike,
     get_tracer,
@@ -15,19 +15,18 @@ from pypepper.common.tracing.setup import (
     shutdown,
 )
 
+_LAZY_EXPORTS = {
+    "TracingMiddleware": LazyExport(
+        "pypepper.common.tracing.middleware",
+        "http,tracing",
+        attr="TracingMiddleware",
+    ),
+}
+
 if TYPE_CHECKING:
     from pypepper.common.tracing.middleware import TracingMiddleware
-
-__getattr__ = make_lazy_getattr(
-    __name__,
-    {
-        "TracingMiddleware": LazyExport(
-            "pypepper.common.tracing.middleware",
-            "http,tracing",
-            attr="TracingMiddleware",
-        ),
-    },
-)
+else:
+    __getattr__, __dir__ = make_lazy_accessors(__name__, _LAZY_EXPORTS)
 
 __all__ = [
     "TracerLike",

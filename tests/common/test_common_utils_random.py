@@ -4,60 +4,61 @@ from pypepper.common.utils.random import random
 
 
 def test_rand_int_between():
-    for i in range(10):
+    for _i in range(10):
         result = random.rand_int_between(-3, 3)
-        print("rand_int_between(-3, 3)=", result)
-        assert result != 3
+        assert -3 <= result < 3
 
 
 def test_rand_uint_between():
-    for i in range(10):
-        result = random.rand_uint_between(0, 3)
-        print("rand_uint_between(0, 3)=", result)
-        assert result != 3
+    from pypepper.exceptions import InternalException
 
-    try:
-        print(random.rand_uint_between(-1, 1))
-    except Exception as e:
-        print("Expected error=", e)
+    for _i in range(10):
+        result = random.rand_uint_between(0, 3)
+        assert 0 <= result < 3
+
+    with pytest.raises(InternalException, match="invalid range"):
+        random.rand_uint_between(-1, 1)
 
 
 def test_rand_boolean():
-    for i in range(10):
+    for _i in range(10):
         result = random.rand_boolean()
-        print("rand_boolean()=", result)
-        assert result in [True, False]
+        assert result in (True, False)
 
 
 def test_rand_case():
-    for i in range(10):
-        result = random.rand_case('a0b1c2d3e4f5. TEST"测试')
-        print(result)
+    src = 'a0b1c2d3e4f5. TEST"测试'
+    for _i in range(10):
+        result = random.rand_case(src)
+        assert len(result) == len(src)
+        assert result.lower() == src.lower()
 
 
 def test_rand_uppercase():
-    for i in range(10):
-        result = random.rand_uppercase('a0b1c2d3e4f5. тест"テスト')
-        print(result)
+    src = 'a0b1c2d3e4f5. тест"テスト'
+    for _i in range(10):
+        result = random.rand_uppercase(src)
+        assert len(result) == len(src)
+        assert all(ch in (orig, orig.upper()) for orig, ch in zip(src, result, strict=True))
 
 
 def test_rand_lowercase():
-    for i in range(10):
-        result = random.rand_lowercase('A0B1C2D3E4F5. Ensayo"테스트')
-        print(result)
+    src = 'A0B1C2D3E4F5. Ensayo"테스트'
+    for _i in range(10):
+        result = random.rand_lowercase(src)
+        assert len(result) == len(src)
+        assert all(ch in (orig, orig.lower()) for orig, ch in zip(src, result, strict=True))
 
 
 def test_rand_int_seed():
-    for i in range(10):
+    for _i in range(10):
         result = random.rand_int_seed(4)
-        print("rand_int_seed()=", result)
-        assert result < 10000
+        assert 0 <= result < 10000
 
 
 def test_rand_hex_seed():
-    for i in range(10):
+    for _i in range(10):
         result = random.rand_hex_seed()
-        print("rand_str_seed()=", result)
         assert len(result) == random.DEFAULT_ENTROPY * 2
 
 
@@ -77,5 +78,5 @@ def test_rand_int_seed_covers_full_digit_range_and_large_k():
             random.rand_int_seed(bad)  # type: ignore[arg-type]
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     pytest.main()

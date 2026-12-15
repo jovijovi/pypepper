@@ -56,13 +56,13 @@ def test_transistor():
 
 
 def test_invalid_func():
-    with pytest.raises(InternalException, match='invalid function'):
+    with pytest.raises(InternalException, match="invalid function"):
         retry.run(None)
 
 
 def test_invalid_params():
-    with pytest.raises(InternalException, match='invalid retry times'):
+    with pytest.raises(InternalException, match="invalid retry times"):
         retry.run(func=hello_world, retry_times=0)
 
-    with pytest.raises(InternalException, match='invalid retry interval'):
+    with pytest.raises(InternalException, match="invalid retry interval"):
         retry.run(func=hello_world, retry_interval=-1)

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from threading import Event as ThreadEvent
 
 import pytest
+
 from pypepper.exceptions import InternalException
 from pypepper.scheduler import events
 from pypepper.scheduler.channel import Channel
@@ -511,10 +513,8 @@ def test_job_concurrent_cancel_and_complete_keeps_fsm_and_status_consistent():
         job.save()
 
         def _do_cancel(j: Job = job) -> None:
-            try:
+            with contextlib.suppress(InternalException):
                 j.cancel()
-            except InternalException:
-                pass
 
         def _do_complete(j: Job = job) -> None:
             try:

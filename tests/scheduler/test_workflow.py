@@ -5,6 +5,7 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from unittest.mock import patch
 
 import pytest
+
 from pypepper.scheduler.executor import CallableExecutor, Executor
 from pypepper.scheduler.task import Task
 from pypepper.scheduler.workflow import Workflow
@@ -404,9 +405,11 @@ def test_workflow_round_timeout_started_failure_is_logged_after_join():
     workflow.add_task(task)
     _release_after(started, release)
     try:
-        with patch("pypepper.scheduler.workflow.log.warn", side_effect=capture_warn):
-            with pytest.raises(TimeoutError, match="execute still running"):
-                workflow.run()
+        with (
+            patch("pypepper.scheduler.workflow.log.warn", side_effect=capture_warn),
+            pytest.raises(TimeoutError, match="execute still running"),
+        ):
+            workflow.run()
         assert any("join-fail" in msg for msg in warnings)
     finally:
         release.set()

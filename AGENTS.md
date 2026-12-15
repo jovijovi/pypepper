@@ -8,7 +8,7 @@
 
 ## Build, Test, and Development Commands
 - `make build-prepare`: clean output and sync locked runtime, optional extras, and dev dependencies into `.venv` (`uv sync --locked --all-extras --dev`).
-- `make lint`: run `ruff check`, `ruff format --check`, and `mypy` on `pypepper/`, `scripts/`, and `example/`.
+- `make lint`: run `ruff check` and `ruff format --check` on `pypepper/`, `scripts/`, `example/`, and `tests/`, and `mypy` on `pypepper/`, `scripts/`, and `example/`.
 - `make check`: run `make lint` plus `scripts/check_mutable_class_attrs.py`.
 - `make test`: run `make check` then `pytest --cov=pypepper tests/` with cache cleared (default local validation).
 - `make docs` / `make docs-serve`: build or preview the MkDocs Material site (`mkdocs build --strict`). Published at https://jovijovi.github.io/pypepper/ (GitHub Pages from `main`).

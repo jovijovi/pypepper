@@ -39,49 +39,49 @@ def test_cache_set():
     cache_set = cache.new_cache_set()
 
     # New cache1
-    cache1a = cache_set.new('cache1')
-    cache1a.set('key1', 'value1')
-    value1 = cache1a.get('key1')
+    cache1a = cache_set.new("cache1")
+    cache1a.set("key1", "value1")
+    value1 = cache1a.get("key1")
     print(f"cache1a.key=key1, value={value1}")
-    assert value1 == 'value1'
+    assert value1 == "value1"
 
     # Get cache1
-    cache1b = cache_set.get('cache1')
+    cache1b = cache_set.get("cache1")
     print(f"cache1b.key=key1, value={cache1b.get('key1')}")
-    assert cache1b.get('key1') == 'value1'
+    assert cache1b.get("key1") == "value1"
 
     # New cache2
     cache2 = cache_set.new(
-        name='cache2',
+        name="cache2",
         ttl=2,
         maxsize=4,
     )
-    cache2.set('key2', 'value2')
-    cache2.set('key3', 'value3')
-    cache2.set('key4', 'value4')
-    assert cache2.get('key2') == 'value2'
+    cache2.set("key2", "value2")
+    cache2.set("key3", "value3")
+    cache2.set("key4", "value4")
+    assert cache2.get("key2") == "value2"
     time.sleep(second=1)
-    assert cache2.get('key2') == 'value2'
+    assert cache2.get("key2") == "value2"
     time.sleep(second=1.1)
-    assert cache2.get('key2') is None
-    assert cache2.get('key3') is None
-    assert cache2.get('key4') is None
+    assert cache2.get("key2") is None
+    assert cache2.get("key3") is None
+    assert cache2.get("key4") is None
 
     # Clear cache-set
     cache_set.clear()
-    assert cache1a.get('key1') is None
-    assert cache1b.get('key1') is None
+    assert cache1a.get("key1") is None
+    assert cache1b.get("key1") is None
 
 
 def test_empty_cache_set():
     cache_set = cache.new_cache_set()
 
-    none_cache_set = cache_set.get('NOT_EXISTED')
+    none_cache_set = cache_set.get("NOT_EXISTED")
     assert none_cache_set is None
 
-    cache1 = cache_set.new('cache1')
+    cache1 = cache_set.new("cache1")
 
-    nothing1 = cache1.get('foo')
+    nothing1 = cache1.get("foo")
     assert nothing1 is None
 
     nothing2 = cache1.get(None)
@@ -102,5 +102,5 @@ def test_cache_falsy_keys_are_readable():
     assert c2.get(0) == "false"
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     pytest.main()

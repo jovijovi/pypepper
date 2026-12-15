@@ -4,14 +4,14 @@ from pypepper.common.utils import uuid
 
 
 def test_new_uuid():
-    for i in range(10):
+    for _i in range(10):
         result = uuid.new_uuid()
         print("UUID=", result)
         assert len(result) == 32 + 4
 
 
 def test_new_uuid_32bits():
-    for i in range(10):
+    for _i in range(10):
         result = uuid.new_uuid_32bits()
         print("UUID=", result)
         assert len(result) == 32
@@ -35,5 +35,5 @@ def test_custom_uuid():
             uuid.custom_uuid(invalid)  # type: ignore[arg-type]
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     pytest.main()

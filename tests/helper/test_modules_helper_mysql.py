@@ -1,8 +1,6 @@
 import pytest
-from sqlalchemy import Column, select, delete, update
-from sqlalchemy import Integer
-from sqlalchemy import String
-from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy import Column, Integer, String, delete, select, update
+from sqlalchemy.orm import Session, declarative_base, sessionmaker
 from sqlalchemy.sql import functions
 
 from pypepper.helper.db import mysql
@@ -24,26 +22,28 @@ class Animals(Base):
 
 
 cat1 = Animals(
-    name='cat',
-    color='white',
+    name="cat",
+    color="white",
 )
 
 cat2 = Animals(
-    name='cat',
-    color='black',
+    name="cat",
+    color="black",
 )
 
 cat3 = Animals(
-    name='cat',
-    color='yellow',
+    name="cat",
+    color="yellow",
 )
 
 
 def test_all():
     # Connect
-    engine = mysql.connect(mysql.Config(
-        uri="mysql+pymysql://root:example@localhost:3306/mock_pypepper?charset=utf8mb4",
-    ))
+    engine = mysql.connect(
+        mysql.Config(
+            uri="mysql+pymysql://root:example@localhost:3306/mock_pypepper?charset=utf8mb4",
+        )
+    )
     assert engine.closed is False
 
     # Check engine status
@@ -74,11 +74,11 @@ def test_all():
 
     # Update
     with session() as session3, session3.begin():
-        session3.execute(update(Animals).filter_by(color='black').values(color='white'))
+        session3.execute(update(Animals).filter_by(color="black").values(color="white"))
 
     # Query
     with session() as session4:
-        stmt = select(Animals).filter_by(color='white')
+        stmt = select(Animals).filter_by(color="white")
         result = session4.scalars(stmt).all()
         print("White cats=", result)
         count = session4.scalars(select(functions.count(1)).select_from(Animals)).all()
@@ -86,10 +86,10 @@ def test_all():
 
     # Delete
     with session() as session5, session5.begin():
-        session5.execute(delete(Animals).filter_by(color='white'))
+        session5.execute(delete(Animals).filter_by(color="white"))
         session5.delete(cat3)
-        session5.execute(delete(Animals).filter_by(color='yellow'))
-        session5.execute(delete(Animals).filter_by(color='white'))
+        session5.execute(delete(Animals).filter_by(color="yellow"))
+        session5.execute(delete(Animals).filter_by(color="white"))
 
     # Delete not present instance
     with session() as session6:
@@ -108,12 +108,14 @@ def test_all():
 
 
 def test_connect():
-    engine = mysql.connect(mysql.Config(
-        username='root',
-        password='example',
-        host='localhost',
-        db='mock_pypepper',
-    ))
+    engine = mysql.connect(
+        mysql.Config(
+            username="root",
+            password="example",
+            host="localhost",
+            db="mock_pypepper",
+        )
+    )
     assert engine.closed is False
 
     ok = mysql.ping(engine)
@@ -123,5 +125,5 @@ def test_connect():
     assert engine.closed is True
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     pytest.main()

@@ -21,8 +21,10 @@ Then connect with:
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
 
 from pypepper.common import system
 from pypepper.common.config import config
@@ -91,7 +93,7 @@ class ClockSSEHandler(ISSEHandler):
 # SSE Endpoints
 @app.get("/sse/echo")
 @require_sse_api_key
-async def sse_echo(request: Request):
+async def sse_echo(request: Request) -> StreamingResponse:
     """
     Echo SSE endpoint - sends predefined messages
 
@@ -107,7 +109,7 @@ async def sse_echo(request: Request):
 
 @app.get("/sse/counter")
 @require_sse_api_key
-async def sse_counter(request: Request):
+async def sse_counter(request: Request) -> StreamingResponse:
     """
     Counter SSE endpoint - counts from 0 to 100
 
@@ -120,7 +122,7 @@ async def sse_counter(request: Request):
 
 @app.get("/sse/clock")
 @require_sse_api_key
-async def sse_clock(request: Request):
+async def sse_clock(request: Request) -> StreamingResponse:
     """
     Clock SSE endpoint - sends current time every second
 
@@ -134,7 +136,7 @@ async def sse_clock(request: Request):
 # Utility Endpoints
 @app.get("/sse/stats")
 @require_sse_api_key
-async def sse_stats(request: Request):
+async def sse_stats(request: Request) -> dict[str, Any]:
     """
     Get SSE connection statistics (auth required)
 
@@ -145,13 +147,13 @@ async def sse_stats(request: Request):
 
 
 @app.get("/health")
-async def health():
+async def health() -> dict[str, str]:
     """Health check endpoint"""
     return {"status": "healthy", "service": "pypepper-sse-example"}
 
 
 @app.get("/")
-async def root():
+async def root() -> dict[str, Any]:
     """Root endpoint with usage instructions"""
     return {
         "service": "PyPepper SSE Example",
@@ -179,7 +181,7 @@ def _inject_demo_api_key_from_env() -> str | None:
     return api_key
 
 
-def main():
+def main() -> None:
     """Main entry point"""
     import uvicorn
 

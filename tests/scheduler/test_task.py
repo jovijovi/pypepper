@@ -1,4 +1,5 @@
 import pytest
+
 from pypepper.scheduler.executor import Executor
 from pypepper.scheduler.task import Task
 

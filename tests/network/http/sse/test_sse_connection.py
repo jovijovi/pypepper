@@ -140,6 +140,8 @@ async def test_connection_manager_get_all():
 
     conn1 = await manager.connect(connection_id="test-conn-8")
     conn2 = await manager.connect(connection_id="test-conn-9")
+    assert conn1.connection_id == "test-conn-8"
+    assert conn2.connection_id == "test-conn-9"
 
     all_connections = manager.get_all_connections()
     assert len(all_connections) == initial_count + 2
@@ -204,6 +206,8 @@ async def test_connection_limit():
         # Create connections up to limit
         conn1 = await manager.connect(connection_id="test-limit-1")
         conn2 = await manager.connect(connection_id="test-limit-2")
+        assert conn1.connection_id == "test-limit-1"
+        assert conn2.connection_id == "test-limit-2"
 
         # Try to exceed limit
         with pytest.raises(InternalException) as exc_info:

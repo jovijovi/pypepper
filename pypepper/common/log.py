@@ -233,5 +233,14 @@ class Logger:
             config["handlers"][0]["colorize"] = bool(colorize)
             _install_managed_handler_locked(remove_initial_default=False)
 
+    @staticmethod
+    def reset() -> None:
+        """Restore default log filter level, colorize mode, and managed handler."""
+        with _log_lock:
+            default_log_filter.level = LogLevel.TRACE
+            config["handlers"][0]["colorize"] = True
+            logger.configure(extra={"req_id": 0})
+            _install_managed_handler_locked(remove_initial_default=False)
+
 
 log = Logger()

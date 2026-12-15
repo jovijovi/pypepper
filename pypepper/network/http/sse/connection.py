@@ -452,6 +452,14 @@ class SSEConnectionManager(ISSEConnectionManager):
             "total_dropped_events": sum(conn._dropped_events for conn in connections),
         }
 
+    def reset(self) -> None:
+        """Reset connections, test overrides, and replay logs (tests / process reset)."""
+        with self._lock:
+            self._connections.clear()
+            self.__dict__.pop("_max_connections_override", None)
+            self.__dict__.pop("_max_connections_per_ip_override", None)
+        self.clear_replay_log()
+
 
 # Global connection manager instance
 connection_manager = SSEConnectionManager()

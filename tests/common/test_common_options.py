@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import TypeVar, Any, Generic
+from typing import Any, Generic, TypeVar
 
 from pypepper.common import options
 from pypepper.common.context import context
@@ -13,7 +13,7 @@ class MyOptions(IOptions, Generic[T]):
     score: int = 0
 
 
-F = TypeVar('F', bound=Callable[..., Any])
+F = TypeVar("F", bound=Callable[..., Any])
 
 
 def with_name(name: str) -> F:
@@ -37,14 +37,16 @@ def test_new_options():
 
 
 def test_new_custom_options():
-    opts = options.new((
-        options.with_context(context.new().with_value('key1', 'value1')),
-        options.with_dryrun(True),
-        with_name('foo'),
-        with_score(42),
-    ))
+    opts = options.new(
+        (
+            options.with_context(context.new().with_value("key1", "value1")),
+            options.with_dryrun(True),
+            with_name("foo"),
+            with_score(42),
+        )
+    )
 
-    assert opts.context.context.get('key1') == 'value1'
+    assert opts.context.context.get("key1") == "value1"
     assert opts.dryrun is True
-    assert opts.name == 'foo'
+    assert opts.name == "foo"
     assert opts.score == 42
