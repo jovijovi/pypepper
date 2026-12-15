@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from asyncio import Queue, QueueFull
-from collections.abc import MutableMapping
+from asyncio import Queue, QueueEmpty, QueueFull
+from collections import deque
+from collections.abc import Callable, MutableMapping
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from threading import Lock
 from typing import Any, Literal
 
@@ -17,36 +20,202 @@ SEND_FULL: SendResult = "full"
 SEND_STOPPED: SendResult = "stopped"
 
 
+def _running_loop_or_none() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
 class Channel:
     def __init__(self, maxsize: int = 0) -> None:
         self._stop = False
         self._queue: Queue[Any] = Queue(maxsize)
         # Wakes a blocked ``receive()`` without consuming queue capacity.
         self._stopped = asyncio.Event()
-        # Serializes send vs request_stop so a concurrent stop cannot lose an enqueue.
+        # Serializes send vs request_stop and loop binding across threads.
         self._op_lock = Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._receivers = 0
+        # Stores unconsumed popped items when a concurrent producer filled a bounded queue.
+        self._putback: deque[Any] = deque()
 
     @property
     def stop(self) -> bool:
         """True after :meth:`request_stop` (read-only; use ``request_stop()`` to stop)."""
         return self._stop
 
-    async def send(self, value: Any) -> SendResult:
-        """
-        Enqueue ``value``.
+    def _put_no_lock(self, value: Any) -> SendResult:
+        if self._stop:
+            return SEND_STOPPED
+        if self._queue.maxsize > 0 and (self._queue.qsize() + len(self._putback)) >= self._queue.maxsize:
+            return SEND_FULL
+        try:
+            self._queue.put_nowait(value)
+            return SEND_OK
+        except QueueFull:
+            return SEND_FULL
 
-        Returns ``ok``, ``full``, or ``stopped``. The reason is decided under the
-        same lock as :meth:`request_stop` (a successful enqueue and a stop-reject
-        are mutually exclusive). Prefer ``Job.scheduled()`` for typed errors.
+    def _put_locked(self, value: Any, *, on_committed: Callable[[], None] | None = None) -> SendResult:
+        with self._op_lock:
+            res = self._put_no_lock(value)
+            if res == SEND_OK and on_committed is not None:
+                on_committed()
+            return res
+
+    def _foreign_loop_locked(self, caller_loop: asyncio.AbstractEventLoop | None) -> asyncio.AbstractEventLoop | None:
+        target_loop = self._loop
+        if target_loop is not None and target_loop is not caller_loop and not target_loop.is_closed():
+            return target_loop
+        return None
+
+    def _enqueue_or_foreign_loop(
+        self,
+        value: Any,
+        *,
+        on_committed: Callable[[], None] | None = None,
+    ) -> SendResult | asyncio.AbstractEventLoop:
         """
+        Enqueue directly under ``_op_lock`` when safe, or return the foreign consumer loop.
+        """
+        caller_loop = _running_loop_or_none()
         with self._op_lock:
             if self._stop:
                 return SEND_STOPPED
+            target_loop = self._foreign_loop_locked(caller_loop)
+            if target_loop is not None:
+                return target_loop
+            res = self._put_no_lock(value)
+            if res == SEND_OK and on_committed is not None:
+                on_committed()
+            return res
+
+    def _schedule_foreign_put(
+        self,
+        target_loop: asyncio.AbstractEventLoop,
+        value: Any,
+        *,
+        on_committed: Callable[[], None] | None = None,
+    ) -> tuple[Future[SendResult], Callable[[], bool]]:
+        cfut: Future[SendResult] = Future()
+        claim_lock = Lock()
+        claimed = False
+
+        def _try_claim() -> bool:
+            nonlocal claimed
+            with claim_lock:
+                if claimed:
+                    return False
+                claimed = True
+                return True
+
+        def _deliver() -> None:
+            if not _try_claim():
+                return
             try:
-                self._queue.put_nowait(value)
-                return SEND_OK
-            except QueueFull:
-                return SEND_FULL
+                res = self._put_locked(value, on_committed=on_committed)
+            except BaseException as exc:
+                if not cfut.done():
+                    cfut.set_exception(exc)
+            else:
+                if not cfut.done():
+                    cfut.set_result(res)
+
+        try:
+            target_loop.call_soon_threadsafe(_deliver)
+        except RuntimeError:
+            # Target loop closed between inspection and scheduling; fall back locally.
+            if _try_claim():
+                cfut.set_result(self._put_locked(value, on_committed=on_committed))
+        return cfut, _try_claim
+
+    def _requeue_unconsumed(self, value: Any) -> None:
+        # Preserve FIFO order without exceeding bounded _queue maxsize or dropping admitted jobs.
+        with self._op_lock:
+            internal_queue = getattr(self._queue, "_queue", None)
+            if isinstance(internal_queue, deque) and (
+                self._queue.maxsize <= 0 or len(internal_queue) < self._queue.maxsize
+            ):
+                internal_queue.appendleft(value)
+                wakeup = getattr(self._queue, "_wakeup_next", None)
+                getters = getattr(self._queue, "_getters", None)
+                if callable(wakeup) and getters is not None:
+                    wakeup(getters)
+                return
+            if self._queue.maxsize <= 0 or not self._queue.full():
+                try:
+                    self._queue.put_nowait(value)
+                    return
+                except QueueFull:
+                    pass
+            self._putback.appendleft(value)
+
+    async def _send_with_commit(
+        self,
+        value: Any,
+        *,
+        on_committed: Callable[[], None] | None = None,
+    ) -> SendResult:
+        outcome = self._enqueue_or_foreign_loop(value, on_committed=on_committed)
+        if isinstance(outcome, str):
+            return outcome
+
+        target_loop = outcome
+        cfut, try_claim = self._schedule_foreign_put(target_loop, value, on_committed=on_committed)
+        fut = asyncio.wrap_future(cfut)
+        try:
+            while not fut.done():
+                await asyncio.wait({fut}, timeout=0.05)
+                if fut.done():
+                    break
+                if target_loop.is_closed():
+                    if try_claim():
+                        res = self._put_locked(value, on_committed=on_committed)
+                        if not cfut.done():
+                            cfut.set_result(res)
+                        return res
+                    return await fut
+            return await fut
+        except BaseException:
+            if try_claim():
+                fut.cancel()
+            raise
+
+    async def send(self, value: Any) -> SendResult:
+        """
+        Enqueue ``value`` safely from any event loop or thread.
+
+        Returns ``ok``, ``full``, or ``stopped``. The reason is decided under the
+        same lock as :meth:`request_stop` (a successful enqueue and a stop-reject
+        are mutually exclusive). Cross-loop sends marshal via ``call_soon_threadsafe``.
+        Prefer ``Job.scheduled()`` or ``Job.async_scheduled()`` for typed errors.
+        """
+        return await self._send_with_commit(value)
+
+    def send_nowait(self, value: Any) -> SendResult:
+        """
+        Synchronously enqueue ``value`` safely from any thread or loop.
+
+        Returns ``ok``, ``full``, or ``stopped``. Cross-thread/cross-loop calls
+        marshal through the active consumer loop via ``call_soon_threadsafe``.
+        """
+        outcome = self._enqueue_or_foreign_loop(value)
+        if isinstance(outcome, str):
+            return outcome
+
+        target_loop = outcome
+        cfut, try_claim = self._schedule_foreign_put(target_loop, value)
+        while True:
+            try:
+                return cfut.result(timeout=0.05)
+            except FuturesTimeoutError:
+                if target_loop.is_closed():
+                    if try_claim():
+                        res = self._put_locked(value)
+                        if not cfut.done():
+                            cfut.set_result(res)
+                        return res
+                    return cfut.result()
 
     async def receive(self) -> Any | None:
         """
@@ -58,45 +227,99 @@ class Channel:
         2. Live wait: race queue ``get`` against the stop event. A completed ``get``
            is preferred. If stop wins, drain one ready item via ``get_nowait`` so
            leftovers are not abandoned.
-        3. ``Worker.run_once`` always calls ``receive`` (including after stop) so
+        3. Cancellation of ``receive()`` itself cancels both helper tasks and
+           returns any already-popped item back to the queue before re-raising.
+        4. ``Worker.run_once`` always calls ``receive`` (including after stop) so
            queued jobs are processed before the consumer exits.
 
         Do not enqueue ``None`` as a job payload: ``None`` means stop / empty.
         """
-        if self.stop:
+        loop = asyncio.get_running_loop()
+        with self._op_lock:
+            self._receivers += 1
+            self._loop = loop
+            stopped_now = self._stop
+            if self._putback:
+                item = self._putback.popleft()
+                self._receivers -= 1
+                if self._receivers == 0 and self._loop is loop:
+                    self._loop = None
+                return item
+
+        try:
+            if stopped_now:
+                try:
+                    return self._queue.get_nowait()
+                except QueueEmpty:
+                    return None
+
+            get_task = asyncio.create_task(self._queue.get())
+            stop_task = asyncio.create_task(self._stopped.wait())
+            try:
+                _done, pending = await asyncio.wait(
+                    {get_task, stop_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                for task in pending:
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        cur_task = asyncio.current_task()
+                        if not task.cancelled() or (cur_task is not None and cur_task.cancelling()):
+                            raise
+            except BaseException:
+                for task in (get_task, stop_task):
+                    if not task.done():
+                        task.cancel()
+                for task in (get_task, stop_task):
+                    if not task.done():
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await task
+                    elif not task.cancelled():
+                        task.exception()
+                if get_task.done() and not get_task.cancelled() and get_task.exception() is None:
+                    self._requeue_unconsumed(get_task.result())
+                raise
+
+            # Prefer a completed get even if it finished while we cancelled siblings.
+            if get_task.done() and not get_task.cancelled():
+                return get_task.result()
+            if stop_task.done() and not stop_task.cancelled():
+                stop_task.exception()
+            with self._op_lock:
+                if self._putback:
+                    return self._putback.popleft()
             try:
                 return self._queue.get_nowait()
-            except asyncio.QueueEmpty:
+            except QueueEmpty:
                 return None
-
-        get_task = asyncio.create_task(self._queue.get())
-        stop_task = asyncio.create_task(self._stopped.wait())
-        _done, pending = await asyncio.wait(
-            {get_task, stop_task},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        for task in pending:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        # Prefer a completed get even if it finished while we cancelled siblings.
-        if get_task.done() and not get_task.cancelled():
-            return get_task.result()
-        try:
-            return self._queue.get_nowait()
-        except asyncio.QueueEmpty:
-            return None
+        finally:
+            with self._op_lock:
+                self._receivers -= 1
+                if self._receivers == 0 and self._loop is loop:
+                    self._loop = None
 
     def request_stop(self) -> None:
         """Mark the channel stopped and wake a blocked ``receive()`` if needed."""
+        caller_loop = _running_loop_or_none()
         with self._op_lock:
             if self._stop:
                 return
             self._stop = True
+            target_loop = self._foreign_loop_locked(caller_loop)
+            if target_loop is None:
+                self._stopped.set()
+                return
+        try:
+            target_loop.call_soon_threadsafe(self._stopped.set)
+        except RuntimeError:
             self._stopped.set()
 
     def length(self) -> int:
-        return self._queue.qsize()
+        with self._op_lock:
+            return self._queue.qsize() + len(self._putback)
 
 
 def new(maxsize: int = 0) -> Channel:
@@ -145,10 +368,7 @@ class ChannelManager:
             raise ValueError("invalid key")
 
         with self._lock:
-            if len(self._job_channel) == 0:
-                return None
-
-            return self._job_channel.pop(key)
+            return self._job_channel.pop(key, None)
 
     def new(self, key: str, maxsize: int = 0) -> Channel:
         """
