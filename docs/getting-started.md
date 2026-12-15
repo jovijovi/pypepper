@@ -3,7 +3,7 @@
 ## Requirements
 
 - Python `3.11`–`3.14`
-- [uv](https://github.com/astral-sh/uv) `>= 0.10.7` (recommended for local installs)
+- [uv](https://github.com/astral-sh/uv) `>= 0.13.13` (recommended for local installs)
 - Docker (optional; required for DB helper integration tests)
 
 ## Install
@@ -27,10 +27,10 @@ make build-prepare
 
 This cleans build output and runs `uv sync --locked --all-extras --dev` into `.venv`. Because the `dev` dependency group includes `pypepper[all]`, plain `uv sync` and `uv run` also retain all optional extras for linting, type checking, and tests.
 
-For the full pinned runtime stack via `requirements.txt` (equivalent to `pypepper[all]`):
+For the full locked runtime environment without dev tools:
 
 ```shell
-uv pip install -r requirements.txt
+uv sync --locked --all-extras --no-dev
 ```
 
 ## Upgrading from 0.7.x
@@ -70,7 +70,7 @@ Scheduler and HTTP details: [Scheduler](guides/scheduler.md), [Network and SSE](
 ## Validate locally
 
 ```shell
-make lint    # ruff + mypy on pypepper/, scripts/, example/
+make lint    # ruff (pypepper/, scripts/, example/, tests/) + mypy
 make check   # lint + mutable class-attr guard
 make test    # check + pytest with coverage (>= 90%; branch coverage enabled)
 ```

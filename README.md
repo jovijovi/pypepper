@@ -116,7 +116,7 @@ HTTP handlers, SSE streams, and a config-driven scheduler.
 | **Kernel** | `pypepper.common` | YAML config, Loguru logging, context, TTL cache, crypto, graceful shutdown hooks · [guide](https://jovijovi.github.io/pypepper/guides/common/) |
 
 **Quality:** PEP 561 `py.typed` · ruff + mypy in CI · line and branch coverage ≥ 90% · `pip-audit` on
-`requirements.txt` and `uv.lock` · Python 3.11–3.14 test matrix.
+`uv.lock` · Python 3.11–3.14 test matrix.
 
 ## Development
 
@@ -131,10 +131,10 @@ make test            # ruff + mypy + pytest (coverage ≥ 90%)
 <summary><strong>More commands and examples</strong></summary>
 
 ```shell
-make lint     # ruff + mypy on pypepper/, scripts/, example/
+make lint     # ruff (pypepper/, scripts/, example/, tests/) + mypy
 make check    # lint + mutable class-attribute guard
 make docs     # mkdocs build --strict (preview: make docs-serve)
-make audit    # pip-audit on requirements.txt and the locked uv.lock graph
+make audit    # pip-audit on the locked uv.lock graph
 make docker   # build a local image
 ```
 

@@ -49,8 +49,7 @@ docs-serve:
 	"$(BIN_PREFIX)mkdocs" serve
 
 audit:
-	@echo "[BUILD] Auditing production requirements and locked uv.lock graph..."
-	"$(PYTHON)" -m pip install -q 'pip-audit==2.10.1'
+	@echo "[BUILD] Auditing locked uv.lock dependency graph..."
 	"$(PYTHON)" ./scripts/pip_audit.py
 
 check: lint
@@ -88,10 +87,12 @@ clean:
 
 publish-test: clean
 	"$(PYTHON)" -m build
+	"$(PYTHON)" -m twine check --strict dist/*
 	"$(PYTHON)" -m twine upload --verbose --repository testpypi dist/*
 
 publish: clean
 	"$(PYTHON)" -m build
+	"$(PYTHON)" -m twine check --strict dist/*
 	"$(PYTHON)" -m twine upload --repository pypi dist/*
 
 help:

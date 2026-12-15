@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Run pip-audit on requirements.txt and the locked uv.lock graph.
+"""Run pip-audit on the locked uv.lock dependency graph.
 
-Honors ``.pip-audit-ignore.txt`` for both passes. The lock export is audited
-with ``--no-deps --disable-pip`` (no re-resolution). Environment markers are
-stripped so the host's Python/OS does not drop lock entries Dependabot still
-sees (win32 / older-Python backports).
+Honors ``.pip-audit-ignore.txt``. The lock export is audited with
+``--no-deps --disable-pip`` (no re-resolution). Environment markers are stripped
+so the host's Python/OS does not drop lock entries Dependabot still sees
+(win32 / older-Python backports).
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 IGNORE_FILE = ROOT / ".pip-audit-ignore.txt"
-REQUIREMENTS = ROOT / "requirements.txt"
 UV_LOCK = ROOT / "uv.lock"
 
 
@@ -36,7 +35,8 @@ def _ignored_vulns() -> list[str]:
     return ids
 
 
-def _pip_audit_cmd(requirements: Path, *, lock_graph: bool = False) -> list[str]:
+def _pip_audit_cmd(requirements: Path) -> list[str]:
+    # Pre-resolved path: do not create a venv or re-resolve (needs --disable-pip).
     cmd = [
         sys.executable,
         "-m",
@@ -44,10 +44,9 @@ def _pip_audit_cmd(requirements: Path, *, lock_graph: bool = False) -> list[str]
         "-S",
         "-r",
         str(requirements),
+        "--no-deps",
+        "--disable-pip",
     ]
-    if lock_graph:
-        # Pre-resolved path: do not create a venv or re-resolve (needs --disable-pip).
-        cmd.extend(["--no-deps", "--disable-pip"])
     for vuln_id in _ignored_vulns():
         cmd.extend(["--ignore-vuln", vuln_id])
     return cmd
@@ -91,12 +90,6 @@ def _strip_environment_markers(src: Path, dest: Path) -> None:
     dest.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
-def _audit_requirements() -> int:
-    if not REQUIREMENTS.is_file():
-        raise FileNotFoundError(f"missing requirements file: {REQUIREMENTS}")
-    return _run(_pip_audit_cmd(REQUIREMENTS))
-
-
 def _audit_lock_export() -> int:
     if not UV_LOCK.is_file():
         raise FileNotFoundError(f"missing lock file: {UV_LOCK}")
@@ -120,14 +113,12 @@ def _audit_lock_export() -> int:
         if rc != 0:
             return rc
         _strip_environment_markers(export_path, audit_path)
-        return _run(_pip_audit_cmd(audit_path, lock_graph=True))
+        return _run(_pip_audit_cmd(audit_path))
 
 
 def main() -> int:
+    """CLI entrypoint auditing the locked uv.lock export graph."""
     try:
-        rc = _audit_requirements()
-        if rc != 0:
-            return rc
         return _audit_lock_export()
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
