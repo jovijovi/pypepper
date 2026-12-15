@@ -12,7 +12,7 @@ in the in-memory job store.
 ## Prerequisites
 
 - Python `3.11`–`3.14` and repo dependencies (`make build-prepare` or
-  `uv pip install -r requirements-dev.txt` then `requirements.txt`)
+  `uv sync --locked --all-extras --dev`)
 - Work from the **repository root** (config and example paths are relative)
 
 ## Step 1 — Load config and wire the job store

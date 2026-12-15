@@ -30,11 +30,11 @@ make test
 Optional supply-chain check (also runs in the CI lint job):
 
 ```shell
-make audit           # pip-audit==2.10.1 on requirements.txt and locked uv.lock (uv required)
+make audit           # pip-audit==2.10.1 on the locked uv.lock graph (uv required)
 ```
 
 Ignored vulns (if any) live in [`.pip-audit-ignore.txt`](.pip-audit-ignore.txt)
-with a reason — prefer upgrading instead of ignoring. The lock pass uses
+with a reason — prefer upgrading instead of ignoring. The audit uses
 `uv export --locked`, strips environment markers, and runs pip-audit with
 `--disable-pip --no-deps --strict` so the host Python/OS does not drop lock
 entries Dependabot still reports.

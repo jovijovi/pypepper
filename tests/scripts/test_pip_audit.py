@@ -18,30 +18,20 @@ def _load_pip_audit():
     return mod
 
 
-def test_pip_audit_cmd_includes_requirements_strict_and_ignores(tmp_path, monkeypatch):
+def test_pip_audit_cmd_includes_strict_lock_flags_and_ignores(tmp_path, monkeypatch):
     checker = _load_pip_audit()
     ignore = tmp_path / ".pip-audit-ignore.txt"
     ignore.write_text("# comment\nGHSA-test-ignore  # reason\n\n", encoding="utf-8")
     monkeypatch.setattr(checker, "IGNORE_FILE", ignore)
-    req = tmp_path / "requirements.txt"
-    req.write_text("fastapi==0.141.1\n", encoding="utf-8")
+    req = tmp_path / "uv-export-nomarker.txt"
+    req.write_text("starlette==1.6.0\n", encoding="utf-8")
     cmd = checker._pip_audit_cmd(req)
     assert "-S" in cmd
     assert "-r" in cmd
     assert str(req) in cmd
-    assert "--no-deps" not in cmd
-    assert "--disable-pip" not in cmd
-    assert cmd[cmd.index("--ignore-vuln") + 1] == "GHSA-test-ignore"
-
-
-def test_pip_audit_cmd_lock_graph_disables_pip_resolve(tmp_path):
-    checker = _load_pip_audit()
-    req = tmp_path / "lock.txt"
-    req.write_text("starlette==1.6.0\n", encoding="utf-8")
-    cmd = checker._pip_audit_cmd(req, lock_graph=True)
-    assert "-S" in cmd
     assert "--no-deps" in cmd
     assert "--disable-pip" in cmd
+    assert cmd[cmd.index("--ignore-vuln") + 1] == "GHSA-test-ignore"
 
 
 def test_strip_environment_markers(tmp_path):
@@ -97,6 +87,26 @@ def test_audit_lock_export_uses_locked_and_stripped_file(tmp_path, monkeypatch):
     assert audited_text["body"] == "exceptiongroup==1.3.1\n"
 
 
+def test_audit_lock_export_aborts_when_uv_export_fails(tmp_path, monkeypatch):
+    checker = _load_pip_audit()
+    lock = tmp_path / "uv.lock"
+    lock.write_text("version = 1\n", encoding="utf-8")
+    monkeypatch.setattr(checker, "UV_LOCK", lock)
+    monkeypatch.setattr(checker, "ROOT", tmp_path)
+    monkeypatch.setattr(checker, "_uv_bin", lambda: "uv")
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, *, cwd=None, stdout=None):
+        calls.append(list(cmd))
+        return 1
+
+    monkeypatch.setattr(checker, "_run", fake_run)
+    assert checker._audit_lock_export() == 1
+    assert len(calls) == 1
+    assert calls[0][:3] == ["uv", "export", "--locked"]
+
+
 def test_uv_bin_missing_raises(monkeypatch):
     checker = _load_pip_audit()
     monkeypatch.setattr(checker.shutil, "which", lambda _name: None)
@@ -106,8 +116,11 @@ def test_uv_bin_missing_raises(monkeypatch):
 
 def test_main_missing_lock_returns_2(tmp_path, monkeypatch):
     checker = _load_pip_audit()
-    monkeypatch.setattr(checker, "REQUIREMENTS", tmp_path / "requirements.txt")
-    (tmp_path / "requirements.txt").write_text("fastapi==0.141.1\n", encoding="utf-8")
     monkeypatch.setattr(checker, "UV_LOCK", tmp_path / "missing.lock")
-    monkeypatch.setattr(checker, "_audit_requirements", lambda: 0)
     assert checker.main() == 2
+
+
+def test_main_delegates_to_audit_lock_export(monkeypatch):
+    checker = _load_pip_audit()
+    monkeypatch.setattr(checker, "_audit_lock_export", lambda: 0)
+    assert checker.main() == 0

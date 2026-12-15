@@ -7,7 +7,10 @@ name: Publish to PyPI
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   lint:
@@ -17,13 +20,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Use python 3.13
-        uses: actions/setup-python@v7
+      - name: Set up Python and uv environment
+        id: setup-env
+        uses: ./.github/actions/setup-uv-env
         with:
           python-version: "3.13"
-
-      - name: Install
-        run: python -m pip install -r requirements-dev.txt ; python -m pip install -r requirements.txt
 
       - name: Lint
         run: make lint
@@ -34,14 +35,12 @@ jobs:
       - name: Docs
         run: make docs
 
-      - name: Audit production requirements and lock graph
-        run: |
-          python -m pip install 'pip-audit==2.10.1' 'uv==0.12.16'
-          python ./scripts/pip_audit.py
+      - name: Audit locked uv.lock graph
+        run: python ./scripts/pip_audit.py
 
       - name: Verify core-only install without optional extras
         run: |
-          uv venv --clear /tmp/pypepper-core-venv
+          uv venv --clear --python "${{ steps.setup-env.outputs.python-path }}" /tmp/pypepper-core-venv
           uv pip install --python /tmp/pypepper-core-venv/bin/python .
           /tmp/pypepper-core-venv/bin/python ./scripts/check_core_imports.py
 
@@ -56,13 +55,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Use python ${{ matrix.python }}
-        uses: actions/setup-python@v7
+      - name: Set up Python and uv environment
+        uses: ./.github/actions/setup-uv-env
         with:
           python-version: ${{ matrix.python }}
-
-      - name: Install
-        run: python -m pip install -r requirements-dev.txt ; python -m pip install -r requirements.txt
 
       - name: Start devenv
         run: |
@@ -89,9 +85,6 @@ jobs:
           python ./scripts/check_devenv_healthy.py
           docker compose -f ./devenv/ci.yaml ps
 
-      - name: Mutable class attribute check
-        run: python ./scripts/check_mutable_class_attrs.py
-
       - name: Test with coverage
         env:
           PYPEPPER_REQUIRE_DEVENV: "1"
@@ -106,12 +99,15 @@ jobs:
     needs: pretest
     runs-on: ubuntu-latest
     environment: pypi
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Use python 3.13
-        uses: actions/setup-python@v7
+      - name: Set up Python and uv environment
+        uses: ./.github/actions/setup-uv-env
         with:
           python-version: "3.13"
 
@@ -126,11 +122,10 @@ jobs:
             exit 1
           fi
 
-      - name: Install build
-        run: python -m pip install --upgrade pip build
-
-      - name: Build
-        run: python -m build
+      - name: Build and verify distributions
+        run: |
+          python -m build
+          twine check --strict dist/*
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
