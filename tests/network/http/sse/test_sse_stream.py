@@ -63,7 +63,7 @@ def test_stream_timeout_seconds_defaults_when_config_fails(monkeypatch):
         raise RuntimeError("no-config")
 
     monkeypatch.setattr(
-        "pypepper.network.http.sse.stream.config.get_yml_config",
+        "pypepper.common.config.config.get_yml_config",
         boom,
     )
     from pypepper.network.http.sse.stream import _stream_timeout_seconds
@@ -525,3 +525,42 @@ def test_stream_timeout_seconds_reads_yml_and_handles_missing_or_errors(monkeypa
 
     monkeypatch.setattr(config, "get_yml_config", lambda: SimpleNamespace())
     assert _stream_timeout_seconds() == 30.0
+
+    # Non-positive, bool, malformed string, and non-finite streamTimeoutSeconds must not spin tight heartbeat loops.
+    from pypepper.common.log import log
+
+    warns: list[str] = []
+    monkeypatch.setattr(log, "warn", lambda msg, *a, **k: warns.append(str(msg)))
+    for bad_timeout in (0, -2.5, False, True, "bad", float("nan"), float("inf"), float("-inf")):
+        monkeypatch.setattr(
+            config,
+            "get_yml_config",
+            lambda val=bad_timeout: SimpleNamespace(sse=SimpleNamespace(streamTimeoutSeconds=val)),
+        )
+        assert _stream_timeout_seconds() == 30.0
+    assert any("streamTimeoutSeconds" in w for w in warns)
+
+
+@pytest.mark.asyncio
+async def test_sse_stream_closes_cleanly_on_timeout_after_disconnect(monkeypatch):
+    from pypepper.network.http.sse.connection import connection_manager
+    from pypepper.network.http.sse.stream import _stream_connection
+
+    req = _MockRequest(disconnect_after=100)
+    conn = await connection_manager.connect(connection_id="timeout-closed-race")
+    try:
+
+        async def _close_and_timeout(_timeout: float):
+            conn._closed = True
+            raise TimeoutError()
+
+        monkeypatch.setattr(conn, "receive", _close_and_timeout)
+
+        chunks: list[str] = []
+        async for chunk in _stream_connection(req, BaseSSEHandler(), conn):
+            chunks.append(chunk)
+        assert chunks == []
+        assert connection_manager.get_connection("timeout-closed-race") is None
+    finally:
+        await connection_manager.disconnect_all()
+        connection_manager.reset()

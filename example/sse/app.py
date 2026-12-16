@@ -30,6 +30,7 @@ from pypepper.common import system
 from pypepper.common.config import config
 from pypepper.common.log import log
 from pypepper.logo import logo
+from pypepper.network.http import server as http_server
 from pypepper.network.http.sse.connection import connection_manager
 from pypepper.network.http.sse.handlers import CounterSSEHandler, EchoSSEHandler
 from pypepper.network.http.sse.interfaces import ISSEConnection, ISSEEvent, ISSEHandler
@@ -186,8 +187,6 @@ def _inject_demo_api_key_from_env() -> str | None:
 
 def main() -> None:
     """Main entry point"""
-    import uvicorn
-
     # Print logo and version
     log.logo(logo)
 
@@ -222,8 +221,9 @@ def main() -> None:
     log.info("  export PYPEPPER_SSE_API_KEY=your-local-key")
     log.info(f'  curl -N -H "X-API-Key: $PYPEPPER_SSE_API_KEY" http://localhost:{port}/sse/echo')
 
-    # Run server
-    uvicorn.run(app, host="0.0.0.0", port=port, timeout_keep_alive=30, timeout_graceful_shutdown=10)
+    # Run server through PyPepper's graceful SSE shutdown wrapper
+    host = getattr(network_conf, "ip", None) or "0.0.0.0"
+    http_server.serve_app(app, host=host, port=port)
 
 
 if __name__ == "__main__":

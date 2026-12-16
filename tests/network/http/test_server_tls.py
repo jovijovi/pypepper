@@ -242,3 +242,99 @@ def test_server_run_raises_runtime_error_when_config_unloaded(monkeypatch):
         server.run(_EmptyHandlers())
     with pytest.raises(RuntimeError, match="not loaded"):
         server.run_with_tls(55653, _EmptyHandlers(), host="127.0.0.1")
+
+
+def test_run_routes_to_tls_and_enforces_tlsv12_minimum_version(monkeypatch, tmp_path):
+    import datetime
+    import ipaddress
+    import ssl
+
+    import uvicorn
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    cert_path = tmp_path / "cert.pem"
+    key_path = tmp_path / "key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.BestAvailableEncryption(b"keypass"),
+        )
+    )
+
+    class _Http:
+        enable = False
+        port = 8080
+
+    class _Https:
+        enable = True
+        port = 55654
+        certFile = str(cert_path)
+        keyFile = str(key_path)
+        caFile = ""
+        mutualTLS = False
+        keyfilePassword = "keypass"
+        ciphers = "HIGH:!aNULL"
+
+    class _Network:
+        ip = "127.0.0.1"
+        httpServer = _Http()
+        httpsServer = _Https()
+
+    class _Cfg:
+        network = _Network()
+
+    monkeypatch.setattr("pypepper.network.http.server.config.get_yml_config", lambda: _Cfg())
+    captured: dict = {}
+    monkeypatch.setattr(server.uvicorn, "run", lambda app, **kwargs: captured.update({"app": app, **kwargs}))
+
+    server.run(_EmptyHandlers())
+    assert captured["port"] == 55654
+    assert captured["ssl_version"] == ssl.PROTOCOL_TLS_SERVER
+    assert captured["ssl_keyfile_password"] == "keypass"
+    assert captured["ssl_ciphers"] == "HIGH:!aNULL"
+    factory = captured["ssl_context_factory"]
+    assert factory is server._tls12_ssl_context_factory
+
+    # Real Uvicorn Config.load() builds an SSLContext whose minimum_version >= TLSv1.2.
+    uv_cfg = uvicorn.Config(
+        captured["app"],
+        host="127.0.0.1",
+        port=55654,
+        ssl_certfile=captured["ssl_certfile"],
+        ssl_keyfile=captured["ssl_keyfile"],
+        ssl_keyfile_password=captured["ssl_keyfile_password"],
+        ssl_version=captured["ssl_version"],
+        ssl_ciphers=captured["ssl_ciphers"],
+        ssl_context_factory=factory,
+    )
+    uv_cfg.load()
+    assert uv_cfg.ssl is not None
+    assert uv_cfg.ssl.minimum_version >= ssl.TLSVersion.TLSv1_2
+
+    # Explicitly verify factory raises low minimum_version contexts up to TLSv1_2.
+    low_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    low_ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+    clamped = factory(uv_cfg, lambda: low_ctx)
+    assert clamped.minimum_version == ssl.TLSVersion.TLSv1_2

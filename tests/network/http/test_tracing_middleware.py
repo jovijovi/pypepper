@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -273,3 +274,116 @@ def test_http_handlers_skip_tracing_middleware_when_tracing_unavailable(monkeypa
     middleware_names = [m.cls.__name__ for m in app.user_middleware]
     assert "RequestIdMiddleware" in middleware_names
     assert "TracingMiddleware" not in middleware_names
+
+
+def test_tracing_middleware_handles_client_disconnect_without_500_or_error_status():
+    import asyncio
+
+    from opentelemetry.trace import StatusCode
+    from starlette.requests import ClientDisconnect
+
+    from pypepper.common.tracing.middleware import TracingMiddleware
+
+    exporter = InMemorySpanExporter()
+    setup_for_tests(exporter, service_name="http-client-disconnect")
+
+    async def disconnecting_app(_scope, _receive, _send):
+        raise ClientDisconnect()
+
+    mw = TracingMiddleware(disconnecting_app)
+
+    async def noop_receive():
+        return {"type": "http.disconnect"}
+
+    async def noop_send(_msg):
+        return None
+
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(mw({"type": "http", "method": "POST", "path": "/upload", "headers": []}, noop_receive, noop_send))
+
+    spans = [s for s in exporter.get_finished_spans() if s.kind == SpanKind.SERVER]
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.attributes.get("http.client_disconnected") is True
+    assert "http.status_code" not in span.attributes
+    assert span.status.status_code == StatusCode.UNSET
+    assert [e for e in span.events if e.name == "exception"] == []
+    shutdown()
+
+
+def test_tracing_middleware_handles_cancelled_error_pre_and_post_response_start():
+    import asyncio
+
+    from opentelemetry.trace import StatusCode
+
+    from pypepper.common.tracing.middleware import TracingMiddleware
+
+    exporter = InMemorySpanExporter()
+    setup_for_tests(exporter, service_name="http-cancelled")
+
+    async def cancel_before_headers(_scope, _receive, _send):
+        raise asyncio.CancelledError()
+
+    async def cancel_after_200(_scope, _receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        raise asyncio.CancelledError()
+
+    async def noop_receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def noop_send(_msg):
+        return None
+
+    mw_pre = TracingMiddleware(cancel_before_headers)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            mw_pre({"type": "http", "method": "GET", "path": "/sse/pre", "headers": []}, noop_receive, noop_send)
+        )
+
+    mw_post = TracingMiddleware(cancel_after_200)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            mw_post({"type": "http", "method": "GET", "path": "/sse/post", "headers": []}, noop_receive, noop_send)
+        )
+
+    spans = [s for s in exporter.get_finished_spans() if s.kind == SpanKind.SERVER]
+    assert len(spans) == 2
+    pre_span, post_span = spans
+    assert pre_span.attributes.get("http.request_cancelled") is True
+    assert "http.status_code" not in pre_span.attributes
+    assert pre_span.status.status_code == StatusCode.UNSET
+
+    assert post_span.attributes.get("http.request_cancelled") is True
+    assert post_span.attributes.get("http.status_code") == 200
+    assert post_span.status.status_code == StatusCode.UNSET
+    shutdown()
+
+
+def test_tracing_middleware_with_max_body_size_records_413_and_request_id():
+    from opentelemetry.trace import StatusCode
+    from starlette.requests import Request as StarletteRequest
+
+    from pypepper.network.http.server import create_app
+
+    exporter = InMemorySpanExporter()
+    setup_for_tests(exporter, service_name="http-max-body")
+
+    app = create_app(None, max_body_size=4)
+
+    @app.post("/upload-limit")
+    async def upload_limit(request: StarletteRequest):
+        return {"size": len(await request.body())}
+
+    client = TestClient(app)
+    resp = client.post("/upload-limit", content=b"12345", headers={"X-Request-ID": "req-413"})
+    assert resp.status_code == 413
+    assert resp.headers.get("X-Request-ID") == "req-413"
+
+    spans = [s for s in exporter.get_finished_spans() if s.kind == SpanKind.SERVER]
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.attributes.get("http.status_code") == 413
+    assert span.attributes.get("request_id") == "req-413"
+    assert span.status.status_code == StatusCode.UNSET
+    assert [e for e in span.events if e.name == "exception"] == []
+    shutdown()

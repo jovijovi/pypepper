@@ -406,8 +406,9 @@ async def test_connect_replaces_existing_id_at_capacity():
 @pytest.mark.asyncio
 async def test_connection_limit_errors_carry_http_status_and_subclass_internal_exception():
     manager = SSEConnectionManager()
-    orig_total = manager.MAX_CONNECTIONS
-    orig_ip = manager.MAX_CONNECTIONS_PER_IP
+    sentinel = object()
+    orig_total_override = manager.__dict__.get("_max_connections_override", sentinel)
+    orig_ip_override = manager.__dict__.get("_max_connections_per_ip_override", sentinel)
     try:
         manager.MAX_CONNECTIONS = 1
         manager.MAX_CONNECTIONS_PER_IP = 5
@@ -425,9 +426,12 @@ async def test_connection_limit_errors_carry_http_status_and_subclass_internal_e
         assert isinstance(ip_exc.value, InternalException)
         assert ip_exc.value.status_code == 429
     finally:
-        manager.MAX_CONNECTIONS = orig_total
-        manager.MAX_CONNECTIONS_PER_IP = orig_ip
         await manager.disconnect_all()
+        manager.reset()
+        if orig_total_override is not sentinel:
+            object.__setattr__(manager, "_max_connections_override", orig_total_override)
+        if orig_ip_override is not sentinel:
+            object.__setattr__(manager, "_max_connections_per_ip_override", orig_ip_override)
 
 
 @pytest.mark.asyncio
@@ -488,6 +492,81 @@ def test_sse_config_value_reads_yml_and_handles_missing_or_errors(monkeypatch):
 
     monkeypatch.setattr(config, "get_yml_config", lambda: SimpleNamespace())
     assert _sse_config_value("maxQueueSize", 500) == 500
+
+
+@pytest.mark.asyncio
+async def test_sse_connection_blocks_non_positive_queue_dos_and_enforces_none_client_ip_cap(monkeypatch):
+    from types import SimpleNamespace
+
+    from pypepper.common.config import config
+
+    manager = SSEConnectionManager()
+    sentinel = object()
+    orig_ip_override = manager.__dict__.get("_max_connections_per_ip_override", sentinel)
+    orig_total_override = manager.__dict__.get("_max_connections_override", sentinel)
+
+    try:
+        # Non-positive, bool, infinite, and malformed maxQueueSize values must never produce unbounded Queue(maxsize=0).
+        for bad_qsize in (0, -10, False, True, "invalid", float("inf"), float("-inf")):
+            monkeypatch.setattr(
+                config,
+                "get_yml_config",
+                lambda q=bad_qsize: SimpleNamespace(sse=SimpleNamespace(maxQueueSize=q)),
+            )
+            assert SSEConnection.max_queue_size() == SSEConnection.DEFAULT_MAX_QUEUE_SIZE
+
+        # Invalid maxConnectionsPerIP / maxTotalConnections (<0, bool, bad str) safely fall back to defaults.
+        monkeypatch.setattr(
+            config,
+            "get_yml_config",
+            lambda: SimpleNamespace(sse=SimpleNamespace(maxConnectionsPerIP=-3, maxTotalConnections=False)),
+        )
+        assert manager.MAX_CONNECTIONS_PER_IP == manager.DEFAULT_MAX_CONNECTIONS_PER_IP
+        assert manager._effective_max_connections() == manager.DEFAULT_MAX_CONNECTIONS
+
+        monkeypatch.setattr(
+            config,
+            "get_yml_config",
+            lambda: SimpleNamespace(sse=SimpleNamespace(maxConnectionsPerIP="bad", maxTotalConnections=-1)),
+        )
+        assert manager.MAX_CONNECTIONS_PER_IP == manager.DEFAULT_MAX_CONNECTIONS_PER_IP
+        assert manager._effective_max_connections() == manager.DEFAULT_MAX_CONNECTIONS
+
+        # client_ip=None (e.g. UDS / stripped transport) MUST still be capped by MAX_CONNECTIONS_PER_IP.
+        manager.MAX_CONNECTIONS = 10
+        manager.MAX_CONNECTIONS_PER_IP = 2
+        c1 = await manager.connect(connection_id="none-ip-1", client_ip=None)
+        c2 = await manager.connect(connection_id="none-ip-2", client_ip=None)
+        assert c1.context.context.get("client_ip") is None
+        assert c2.context.context.get("client_ip") is None
+        with pytest.raises(SSEConnectionLimitError) as cap_exc:
+            await manager.connect(connection_id="none-ip-3", client_ip=None)
+        assert cap_exc.value.status_code == 429
+    finally:
+        await manager.disconnect_all()
+        manager.reset()
+        if orig_total_override is not sentinel:
+            object.__setattr__(manager, "_max_connections_override", orig_total_override)
+        if orig_ip_override is not sentinel:
+            object.__setattr__(manager, "_max_connections_per_ip_override", orig_ip_override)
+
+
+@pytest.mark.asyncio
+async def test_sse_connection_closed_send_and_manager_replay_edge_cases():
+    manager = SSEConnectionManager()
+    c1 = await manager.connect(connection_id="closed-send")
+    await manager.disconnect("closed-send")
+    assert await c1.send(SSEEvent(data={"ignored": True})) is False
+
+    # Recording/querying with empty event id or empty scope is a safe no-op.
+    manager.record_event(SSEEvent(data={"no-id": True}), scope="s1")
+    manager.record_event(SSEEvent(data={"no-scope": True}, id="e1"), scope="")
+    assert manager.events_after("", scope="s1") == []
+    assert manager.events_after("e1", scope="") == []
+    # Disconnecting an already-closed connection instance does not throw.
+    c2 = await manager.connect(connection_id="expected-closed")
+    await manager.disconnect("expected-closed")
+    await manager.disconnect("expected-closed", expected=c2)
 
 
 if __name__ == "__main__":

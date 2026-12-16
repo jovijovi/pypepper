@@ -8,23 +8,26 @@ from collections import OrderedDict, deque
 from collections.abc import MutableMapping
 from http import HTTPStatus
 from threading import Lock
-from typing import Any, Final, TypeVar, cast
+from typing import Any, Final, cast
 
-from pypepper.common.config import config
 from pypepper.common.context import Context
 from pypepper.common.log import log
 from pypepper.common.utils import uuid
 from pypepper.exceptions import InternalException
+from pypepper.network.http.sse._config import (
+    UNKNOWN_CLIENT_IP,
+    sse_config_int,
+    sse_config_value,
+)
 from pypepper.network.http.sse.interfaces import (
     ISSEConnection,
     ISSEConnectionManager,
     ISSEEvent,
 )
 
-T = TypeVar("T")
-
 # Sentinel queued on disconnect to wake a blocked sse_stream consumer promptly.
 _CLOSE_SENTINEL: Final[object] = object()
+_sse_config_value = sse_config_value
 
 
 class SSEConnectionLimitError(InternalException):
@@ -35,18 +38,6 @@ class SSEConnectionLimitError(InternalException):
     def __init__(self, message: str, *, status_code: HTTPStatus) -> None:
         super().__init__(message)
         self.status_code = status_code
-
-
-def _sse_config_value(name: str, default: T) -> T:
-    try:
-        yml = config.get_yml_config()
-        if yml is None:
-            return default
-        sse = yml.sse
-        value = getattr(sse, name, None)
-        return default if value is None else cast(T, value)
-    except Exception:
-        return default
 
 
 class SSEConnection(ISSEConnection):
@@ -82,7 +73,7 @@ class SSEConnection(ISSEConnection):
 
     @classmethod
     def max_queue_size(cls) -> int:
-        return int(_sse_config_value("maxQueueSize", cls.DEFAULT_MAX_QUEUE_SIZE))
+        return sse_config_int("maxQueueSize", cls.DEFAULT_MAX_QUEUE_SIZE, min_value=1)
 
     async def send(self, event: ISSEEvent, *, record: bool = True) -> bool:
         """
@@ -244,7 +235,7 @@ class SSEConnectionManager(ISSEConnectionManager):
         override = getattr(self, "_max_connections_per_ip_override", None)
         if override is not None:
             return int(override)
-        return int(_sse_config_value("maxConnectionsPerIP", self.DEFAULT_MAX_CONNECTIONS_PER_IP))
+        return sse_config_int("maxConnectionsPerIP", self.DEFAULT_MAX_CONNECTIONS_PER_IP, min_value=0)
 
     @MAX_CONNECTIONS_PER_IP.setter
     def MAX_CONNECTIONS_PER_IP(self, value: int) -> None:
@@ -254,7 +245,7 @@ class SSEConnectionManager(ISSEConnectionManager):
         override = getattr(self, "_max_connections_override", None)
         if override is not None:
             return int(override)
-        return int(_sse_config_value("maxTotalConnections", self.DEFAULT_MAX_CONNECTIONS))
+        return sse_config_int("maxTotalConnections", self.DEFAULT_MAX_CONNECTIONS, min_value=0)
 
     async def connect(
         self,
@@ -306,17 +297,18 @@ class SSEConnectionManager(ISSEConnectionManager):
                     status_code=HTTPStatus.SERVICE_UNAVAILABLE,
                 )
 
-            if client_ip:
-                ip_count = sum(
-                    1
-                    for cid, conn in self._connections.items()
-                    if cid != connection_id and conn.context.context.get("client_ip") == client_ip
+            per_ip_key = client_ip or UNKNOWN_CLIENT_IP
+            ip_count = sum(
+                1
+                for cid, conn in self._connections.items()
+                if cid != connection_id and (conn.context.context.get("client_ip") or UNKNOWN_CLIENT_IP) == per_ip_key
+            )
+            max_per_ip = self.MAX_CONNECTIONS_PER_IP
+            if ip_count >= max_per_ip:
+                raise SSEConnectionLimitError(
+                    f"Maximum connections per IP reached: {max_per_ip}",
+                    status_code=HTTPStatus.TOO_MANY_REQUESTS,
                 )
-                if ip_count >= self.MAX_CONNECTIONS_PER_IP:
-                    raise SSEConnectionLimitError(
-                        f"Maximum connections per IP reached: {self.MAX_CONNECTIONS_PER_IP}",
-                        status_code=HTTPStatus.TOO_MANY_REQUESTS,
-                    )
 
             # Replace duplicate id by closing old entry first
             if old is not None:
