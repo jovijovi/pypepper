@@ -91,5 +91,24 @@ def test_get_hash_algorithm_rejects_non_string():
         get_hash_algorithm(None)  # type: ignore[arg-type]
 
 
+def test_ecdsa_rejects_non_elliptic_key_types():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rsa_priv_pem = rsa_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    rsa_pub_pem = rsa_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    with pytest.raises(TypeError, match="elliptic curve private key"):
+        ecdsa.sign(data, rsa_priv_pem, HashAlgorithmName.SHA256)
+    with pytest.raises(TypeError, match="elliptic curve public key"):
+        ecdsa.verify(data, rsa_pub_pem, b"sig", HashAlgorithmName.SHA256)
+
+
 if __name__ == "__main__":
     pytest.main()

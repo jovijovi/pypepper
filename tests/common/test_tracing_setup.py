@@ -352,3 +352,66 @@ def test_shutdown_passes_bounded_timeout_when_supported_and_whitespace_otlp_endp
     )
     assert isinstance(trace.get_tracer_provider(), TracerProvider)
     shutdown()
+
+
+def test_shutdown_handles_missing_and_uninspectable_force_flush(monkeypatch):
+    import inspect
+
+    class _NoFlushProvider:
+        def __init__(self) -> None:
+            self.shut_down = False
+
+        def shutdown(self) -> None:
+            self.shut_down = True
+
+    no_flush = _NoFlushProvider()
+    try:
+        tracing_setup._provider = no_flush  # type: ignore[assignment]
+        shutdown()
+        assert no_flush.shut_down is True
+
+        calls: list[str] = []
+
+        class _PlainFlushProvider:
+            def force_flush(self) -> None:
+                calls.append("plain-flushed")
+
+            def shutdown(self) -> None:
+                calls.append("shut-down")
+
+        monkeypatch.setattr(inspect, "signature", lambda _fn: (_ for _ in ()).throw(ValueError("no sig")))
+        tracing_setup._provider = _PlainFlushProvider()  # type: ignore[assignment]
+        shutdown()
+        assert calls == ["plain-flushed", "shut-down"]
+    finally:
+        shutdown()
+
+
+def test_setup_otlp_preserves_existing_v1_traces_suffix(monkeypatch):
+    captured: list[str] = []
+
+    class _FakeExporter:
+        def __init__(self, *, endpoint: str) -> None:
+            captured.append(endpoint)
+
+        def export(self, _spans):
+            return None
+
+        def shutdown(self) -> None:
+            pass
+
+    monkeypatch.setattr(tracing_setup, "load_optional_module", lambda *_a, **_k: _FakeExporter)
+    setup_from_config(
+        SimpleNamespace(
+            tracing=SimpleNamespace(
+                enabled=True,
+                serviceName="otlp-suffix",
+                console=False,
+                otlp=SimpleNamespace(enabled=True, endpoint="http://127.0.0.1:4318/v1/traces/"),
+            )
+        )
+    )
+    try:
+        assert captured == ["http://127.0.0.1:4318/v1/traces"]
+    finally:
+        shutdown()

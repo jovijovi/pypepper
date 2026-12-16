@@ -109,3 +109,25 @@ def test_retry_accepts_partial_and_mypy_rejects_non_zero_arg(tmp_path):
     )
     assert rc == 1, err
     assert "arg-type" in out
+
+
+def test_retry_verbose_logging_and_random_interval(monkeypatch):
+    from pypepper.common.log import log
+
+    logged: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(log, "error", lambda msg, *a: logged.append((str(msg), a)))
+
+    attempts = {"n": 0}
+
+    def _flaky() -> str:
+        attempts["n"] += 1
+        if attempts["n"] < 2:
+            raise RuntimeError("boom")
+        return "recovered"
+
+    assert retry.run(_flaky, retry_times=2, retry_interval=0, verbose_log=True) == "recovered"
+    assert len(logged) == 1
+    assert "Try times=" in logged[0][0]
+
+    val = retry.random_retry_interval(min_interval=1, max_interval=3)
+    assert 1 <= val <= 3

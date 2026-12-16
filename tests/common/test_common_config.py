@@ -613,3 +613,29 @@ def test_require_yml_config_raises_when_unloaded():
     local_cfg = Config()
     with pytest.raises(RuntimeError, match="not loaded"):
         local_cfg.require_yml_config()
+
+
+def test_load_config_partial_log_and_scheduler_sections(tmp_path):
+    from pypepper.common.config import Config
+    from pypepper.common.log import config as log_cfg
+    from pypepper.common.log import default_log_filter, log
+
+    orig_level = str(default_log_filter.level)
+    orig_colorize = bool(log_cfg["handlers"][0]["colorize"])
+    try:
+        # log section with colorize only (no level), plus scheduler without jobStore / backend.
+        cfg_no_jobstore = tmp_path / "partial-1.yaml"
+        cfg_no_jobstore.write_text("log:\n  colorize: false\nscheduler: {}\n", encoding="utf-8")
+        local_cfg = Config()
+        local_cfg.load_config(str(cfg_no_jobstore))
+        assert local_cfg._deferred_durable_job_store_backend is None
+        assert bool(log_cfg["handlers"][0]["colorize"]) is False
+        assert str(default_log_filter.level) == orig_level
+
+        cfg_no_backend = tmp_path / "partial-2.yaml"
+        cfg_no_backend.write_text("scheduler:\n  jobStore: {}\n", encoding="utf-8")
+        local_cfg.load_config(str(cfg_no_backend))
+        assert local_cfg._deferred_durable_job_store_backend is None
+    finally:
+        log.set_log_level(orig_level)
+        log.set_colorize(orig_colorize)

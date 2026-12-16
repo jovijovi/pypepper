@@ -192,3 +192,39 @@ def test_set_log_level_ignores_non_string_and_stdout_proxy_handles_none_stdout(m
         assert minimal.flushed is True
     finally:
         log.set_log_level(str(orig_level))
+
+
+def test_log_helpers_cover_fatal_logo_unknown_level_and_username_fallback(capsys, monkeypatch):
+    import getpass
+    import os
+
+    from pypepper.common import log as log_mod
+    from pypepper.common.log import LogLevel, _remove_handler_quietly, _safe_username, default_log_filter
+
+    assert LogLevel.has_name("INFO") is True
+    assert LogLevel.has_name("UNKNOWN") is False
+    assert _remove_handler_quietly(None) is None
+
+    orig_level = str(default_log_filter.level)
+    try:
+        log.set_log_level("INFO")
+        log.set_log_level("NOT_A_REAL_LEVEL")
+        assert default_log_filter.level == "INFO"
+
+        log.fatal("fatal-event")
+        log.logo("Ver=")
+        log._logger.complete()
+        out = capsys.readouterr().out
+        assert "fatal-event" in out
+        assert "Ver=" in out
+    finally:
+        log.set_log_level(orig_level)
+
+    monkeypatch.setattr(getpass, "getuser", lambda: "")
+    if hasattr(os, "getuid"):
+        assert _safe_username() == str(os.getuid())
+    monkeypatch.delattr(os, "getuid", raising=False)
+    assert _safe_username() == "unknown"
+    # Sanity check helper still returns str under normal env.
+    monkeypatch.undo()
+    assert isinstance(log_mod._safe_username(), str)

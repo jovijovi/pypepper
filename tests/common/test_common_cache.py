@@ -114,5 +114,13 @@ def test_new_cache_forwards_maxsize_and_ttl():
     assert c.get("c") == 3
 
 
+def test_cache_set_ignores_value_exceeding_maxsize():
+    from pypepper.common.cache import Cache
+
+    zero_cap = Cache(maxsize=0, ttl=60)
+    zero_cap.set("too-big", "value")
+    assert zero_cap.get("too-big") is None
+
+
 if __name__ == "__main__":
     pytest.main()

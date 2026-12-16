@@ -69,6 +69,13 @@ def test_version_caches_missing_git_json_and_falls_back_to_pkg_version(monkeypat
     assert v.get_version_info() == {"version": "1.2.3", "gitCommit": "abc1234"}
     assert open_calls["n"] == 3
 
+    non_dict = tmp_path / "array-git.json"
+    non_dict.write_text("[1, 2, 3]", encoding="utf-8")
+    v._version_info_filename = str(non_dict)
+    v.clear_cache()
+    fallback = v.get_version_info()
+    assert fallback["version"] == pypepper.__version__
+
 
 if __name__ == "__main__":
     pytest.main()

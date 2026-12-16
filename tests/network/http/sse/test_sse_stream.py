@@ -498,3 +498,30 @@ async def test_sse_stream_logs_warning_when_generator_cancellation_times_out(mon
     release.set()
     await asyncio.sleep(0)
     assert any("Timed out cancelling SSE generator task" in w for w in warns)
+
+
+def test_stream_timeout_seconds_reads_yml_and_handles_missing_or_errors(monkeypatch):
+    from types import SimpleNamespace
+
+    from pypepper.common.config import config
+    from pypepper.network.http.sse.stream import _stream_timeout_seconds
+
+    monkeypatch.setattr(config, "get_yml_config", lambda: None)
+    assert _stream_timeout_seconds() == 30.0
+
+    monkeypatch.setattr(
+        config,
+        "get_yml_config",
+        lambda: SimpleNamespace(sse=SimpleNamespace(streamTimeoutSeconds=12.5)),
+    )
+    assert _stream_timeout_seconds() == 12.5
+
+    monkeypatch.setattr(
+        config,
+        "get_yml_config",
+        lambda: SimpleNamespace(sse=SimpleNamespace(streamTimeoutSeconds=None)),
+    )
+    assert _stream_timeout_seconds() == 30.0
+
+    monkeypatch.setattr(config, "get_yml_config", lambda: SimpleNamespace())
+    assert _stream_timeout_seconds() == 30.0

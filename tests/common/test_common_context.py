@@ -134,6 +134,11 @@ def test_born_parent_index_guard_and_iterative_depth():
     assert deep.trace(750).index == 750
     assert deep.trace(1499) is deep
 
+    broken = context.new(context_id="broken")
+    broken.index = 2
+    with pytest.raises(InternalException, match="context index not found"):
+        broken.trace(0)
+
 
 if __name__ == "__main__":
     pytest.main()
