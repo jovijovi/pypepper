@@ -292,3 +292,38 @@ def test_shutdown_runs_hooks_and_exits_cleanly(monkeypatch):
     assert exc_info.value.code == 0
     assert system.is_shutting_down() is True
     assert events == ["user-hook", "log-closed"]
+
+
+def test_shutdown_event_finite_timeout_wakes_promptly_after_contended_signal():
+    import time
+
+    evt = system.get_shutdown_event()
+    waiter_started = threading.Event()
+    waiter_done = threading.Event()
+
+    def _waiter() -> None:
+        waiter_started.set()
+        if evt.wait(timeout=5.0):
+            waiter_done.set()
+
+    t = threading.Thread(target=_waiter)
+    t.start()
+    try:
+        assert waiter_started.wait(timeout=1.0) is True
+        time.sleep(0.02)
+        with evt._state_lock:  # type: ignore[attr-defined]
+            evt.set_from_signal()  # type: ignore[attr-defined]
+            assert evt._missed_notify is True  # type: ignore[attr-defined]
+
+        start = time.monotonic()
+        assert waiter_done.wait(timeout=0.5) is True
+        assert (time.monotonic() - start) < 0.5
+    finally:
+        t.join(timeout=1.0)
+
+
+def test_reset_shutdown_state_handles_none_previous_handler(monkeypatch):
+    system._previous_handlers[signal.SIGTERM] = None  # type: ignore[assignment]
+    monkeypatch.setattr(signal, "signal", lambda *_args: (_ for _ in ()).throw(AssertionError("should skip None")))
+    system.reset_shutdown_state()
+    assert system._previous_handlers == {}

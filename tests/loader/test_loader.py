@@ -70,3 +70,19 @@ def test_loader_concurrent_register_and_nested_load():
         return loader.load("inner-nested")
 
     assert loader.load("outer-nested", _outer) == "inner-ok"
+
+
+def test_loader_rejects_whitespace_and_non_callable_and_supports_reset():
+    with pytest.raises(InternalException, match=ERROR_INVALID_MODULE_NAME):
+        loader.register("   ", foo_loader)
+
+    with pytest.raises(InternalException, match=ERROR_INVALID_LOADER):
+        loader.register("not-callable-mod", "not-callable")  # type: ignore[arg-type]
+
+    with pytest.raises(InternalException, match=ERROR_INVALID_LOADER):
+        loader.load("not-callable-load", "not-callable")  # type: ignore[arg-type]
+
+    assert loader.load("reset-target", foo_loader) == "foo"
+    loader.reset()
+    with pytest.raises(InternalException, match=ERROR_NOT_FOUND_MODULE):
+        loader.load("reset-target")

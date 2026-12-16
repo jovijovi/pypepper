@@ -64,6 +64,7 @@ cfg = mongodb.Config(
     auth_source="test",
 )
 mongodb.connect(cfg)
+assert mongodb.ping()  # probes the configured MongoDB alias via admin ping
 mongodb.close()  # disconnects only PyPepper's configured alias ("default")
 ```
 
@@ -75,8 +76,12 @@ the result cursor cleanly, and return `False` when closed or disconnected. Repea
 URI (`pool_pre_ping=True`) instead of leaking engines; call `close(conn)` to close a
 connection or `dispose()` to dispose cached pools explicitly. `mongodb.connect(cfg)`
 forwards `cfg.uuid_representation` (and optional `cfg.alias`, defaulting to
-`"default"`) to `mongoengine`, and `mongodb.close(alias=...)` disconnects only that
-target alias without affecting `MongoJobStore` connections. When connecting via
+`"default"`) to `mongoengine`, `mongodb.ping(alias=...)` probes server health and
+returns `False` on connection or PyMongo errors (invalid `alias` still raises
+`ValueError`), and `mongodb.close(alias=...)` disconnects only that target alias
+without affecting `MongoJobStore` connections. Explicit `uri` values are validated
+for control characters, whitespace, and matching scheme (`postgresql` / `mysql` +
+driver suffixes, `mongodb` / `mongodb+srv`). When connecting via
 discrete fields against a user created in `db` (such as `devenv`'s `"test"` user),
 pass `auth_source="test"` because `Config.auth_source` defaults to `"admin"`
 (or pass `uri="mongodb://test:test@localhost:27017/test"`).

@@ -89,6 +89,28 @@ class LogLevelFilter:
         return bool(record["level"].no >= level_no)
 
 
+class _StdoutProxy:
+    """Dynamic stream proxy forwarding to current ``sys.stdout`` (capsys/redirect safe)."""
+
+    def write(self, data: str) -> int:
+        stream = sys.stdout
+        if stream is None:
+            return 0
+        return stream.write(data)
+
+    def flush(self) -> None:
+        stream = sys.stdout
+        if stream is not None:
+            stream.flush()
+
+    def isatty(self) -> bool:
+        stream = sys.stdout
+        isatty_fn = getattr(stream, "isatty", None)
+        return bool(callable(isatty_fn) and isatty_fn())
+
+
+_stdout_proxy = _StdoutProxy()
+
 # Default log filter
 default_log_filter = LogLevelFilter(LogLevel.TRACE)
 
@@ -106,7 +128,7 @@ log_format_template = Template(log_fmt).substitute(host=_safe_hostname(), user=_
 config: dict[str, Any] = {
     "handlers": [
         {
-            "sink": sys.stdout,
+            "sink": _stdout_proxy,
             # Log format
             "format": log_format_template,
             # Default log level
@@ -182,7 +204,7 @@ class Logger:
         Return a temporary logger bound with request id.
         Does not mutate the process-wide logger singleton.
         """
-        bound = Logger()
+        bound = type(self).__new__(type(self))
         bound._logger = self._logger.bind(req_id=req_id)
         return bound
 
@@ -223,9 +245,14 @@ class Logger:
 
     @staticmethod
     def set_log_level(level: str) -> None:
+        if not isinstance(level, str):
+            return
+        normalized = level.strip().upper()
+        if normalized == "WARN":
+            normalized = LogLevel.WARNING
         with _log_lock:
-            if LogLevel.has_value(level):
-                default_log_filter.level = level
+            if LogLevel.has_value(normalized):
+                default_log_filter.level = normalized
 
     @staticmethod
     def set_colorize(colorize: bool = True) -> None:

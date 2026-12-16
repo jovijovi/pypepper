@@ -186,13 +186,18 @@ class CacheSet:
             child_cache.clear()
 
 
-def new_cache() -> Cache:
+def new_cache(
+    maxsize: int = Cache.default_cache_maxsize,
+    ttl: float = Cache.default_cache_ttl,
+) -> Cache:
     """
-    New cache
+    Create a standalone thread-safe TTL cache.
+    :param maxsize: maximum cache capacity
+    :param ttl: entry TTL in seconds
     :return: cache
     """
 
-    return Cache()
+    return Cache(maxsize=maxsize, ttl=ttl)
 
 
 def new_cache_set() -> CacheSet:

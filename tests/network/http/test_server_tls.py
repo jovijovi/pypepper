@@ -234,3 +234,11 @@ def test_run_with_tls_forwards_shutdown_timeout_and_proxy_allowlist(monkeypatch)
     server.run_with_tls(55652, _EmptyHandlers(), host="127.0.0.1")
     assert captured["timeout_graceful_shutdown"] == 15
     assert captured["forwarded_allow_ips"] == "10.0.0.0/8"
+
+
+def test_server_run_raises_runtime_error_when_config_unloaded(monkeypatch):
+    monkeypatch.setattr("pypepper.network.http.server.config.get_yml_config", lambda: None)
+    with pytest.raises(RuntimeError, match="not loaded"):
+        server.run(_EmptyHandlers())
+    with pytest.raises(RuntimeError, match="not loaded"):
+        server.run_with_tls(55653, _EmptyHandlers(), host="127.0.0.1")

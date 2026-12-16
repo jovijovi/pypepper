@@ -119,7 +119,7 @@ class SSESecurityManager:
         if not isinstance(api_key, str) or not api_key:
             return False
 
-        sse_config = config.get_yml_config().sse
+        sse_config = config.require_yml_config().sse
         if not sse_config.authentication.enabled:
             if not _auth_off_allowed():
                 _warn_auth_off_blocked_once()
@@ -138,7 +138,7 @@ class SSESecurityManager:
 
     def _check_rate_limit(self, client_id: str) -> bool:
         """Check fixed-window rate limit (monotonic 60s window); returns True if within limit."""
-        sse_config = config.get_yml_config().sse
+        sse_config = config.require_yml_config().sse
 
         if not sse_config.rateLimit.enabled:
             return True
@@ -193,7 +193,7 @@ sse_security = SSESecurityManager()
 
 def _authenticate_and_limit_request(request: Request) -> str:
     """Validate auth configuration, API key, and rate limit for ``request``."""
-    sse_config = config.get_yml_config().sse
+    sse_config = config.require_yml_config().sse
     if not sse_config.authentication.enabled and not _auth_off_allowed():
         _warn_auth_off_blocked_once()
         raise HTTPException(
