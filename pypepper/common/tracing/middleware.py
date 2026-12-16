@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from opentelemetry.propagate import extract
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from starlette.datastructures import Headers
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from pypepper.common.tracing.setup import get_tracer, should_record_query
@@ -44,7 +47,13 @@ class TracingMiddleware:
                 status_code = int(message["status"])
             await send(message)
 
-        with tracer.start_as_current_span(method, context=parent_ctx, kind=SpanKind.SERVER) as span:
+        with tracer.start_as_current_span(
+            method,
+            context=parent_ctx,
+            kind=SpanKind.SERVER,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
             if not span.is_recording():
                 await self.app(scope, receive, send)
                 return
@@ -60,10 +69,18 @@ class TracingMiddleware:
 
             try:
                 await self.app(scope, receive, send_wrapper)
-            except Exception:
+            except ClientDisconnect:
+                span.set_attribute("http.client_disconnected", True)
+                raise
+            except asyncio.CancelledError:
+                span.set_attribute("http.request_cancelled", True)
+                raise
+            except Exception as exc:
                 unhandled_exc = True
                 if status_code is None:
                     status_code = 500
+                span.record_exception(exc)
+                span.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {exc}"))
                 raise
             finally:
                 route = scope.get("route")

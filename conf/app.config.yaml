@@ -2,7 +2,14 @@
 network:
   ip: 0.0.0.0
   gracefulShutdownTimeoutSeconds: 10
+  # proxyHeaders: true
   # forwardedAllowIps: "127.0.0.1"
+  # limitConcurrency: 1000
+  # maxBodySizeBytes: 10485760
+  # metrics:
+  #   enabled: true
+  #   requireAuth: false
+  #   validKeys: []
   httpServer:
     enable: true
     port: 55550

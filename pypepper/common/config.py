@@ -25,12 +25,25 @@ class ConfHTTPSServer:
     certFile: str = ""
     keyFile: str = ""
     caFile: str = ""
+    keyfilePassword: str | None = None
+    ciphers: str | None = None
+
+
+class ConfNetworkMetrics:
+    enabled: bool = True
+    requireAuth: bool = False
+    validKeys: list[str]
 
 
 class ConfNetwork:
     ip: str
     gracefulShutdownTimeoutSeconds: int = 10
-    forwardedAllowIps: str | None = None
+    proxyHeaders: bool = True
+    forwardedAllowIps: str | list[str] | None = None
+    limitConcurrency: int | None = None
+    h11MaxIncompleteEventSize: int | None = None
+    maxBodySizeBytes: int | None = None
+    metrics: ConfNetworkMetrics
     httpServer: ConfHTTPServer
     httpsServer: ConfHTTPSServer
 

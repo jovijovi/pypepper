@@ -16,8 +16,8 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.types import Receive, Scope, Send
 
 from pypepper.common import system
-from pypepper.common.config import config
 from pypepper.common.log import log
+from pypepper.network.http.sse._config import sse_config_positive_float
 from pypepper.network.http.sse.connection import (
     SSEConnection,
     SSEConnectionLimitError,
@@ -42,15 +42,11 @@ DEFAULT_SSE_HEADERS: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
+DEFAULT_STREAM_TIMEOUT_SECONDS: Final[float] = 30.0
+
+
 def _stream_timeout_seconds() -> float:
-    try:
-        yml = config.get_yml_config()
-        if yml is None:
-            return 30.0
-        value = yml.sse.streamTimeoutSeconds
-        return float(value) if value is not None else 30.0
-    except Exception:
-        return 30.0
+    return sse_config_positive_float("streamTimeoutSeconds", DEFAULT_STREAM_TIMEOUT_SECONDS)
 
 
 def _serialize_sse_event(event: ServerSentEvent) -> str:

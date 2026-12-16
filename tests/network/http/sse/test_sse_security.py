@@ -482,3 +482,128 @@ def test_sse_security_raises_runtime_error_when_config_unloaded(monkeypatch):
         SSESecurityManager.validate_api_key("any-key")
     with pytest.raises(RuntimeError, match="not loaded"):
         SSESecurityManager.check_rate_limit("any-client")
+
+    monkeypatch.setattr(config, "get_yml_config", lambda: SimpleNamespace())
+    with pytest.raises(RuntimeError, match="missing"):
+        SSESecurityManager.validate_api_key("any-key")
+    with pytest.raises(RuntimeError, match="missing"):
+        SSESecurityManager.check_rate_limit("any-client")
+
+    monkeypatch.setattr(config, "get_yml_config", lambda: SimpleNamespace(sse=SimpleNamespace()))
+    with pytest.raises(RuntimeError, match="authentication configuration is missing"):
+        SSESecurityManager.validate_api_key("any-key")
+    with pytest.raises(RuntimeError, match="rateLimit configuration is missing"):
+        SSESecurityManager.check_rate_limit("any-client")
+
+
+def test_sse_endpoints_fail_closed_503_when_config_or_sse_section_missing(monkeypatch):
+    app = FastAPI()
+
+    @app.get("/sse/decorated")
+    @require_sse_api_key
+    async def decorated(request: Request):
+        return {"ok": True}
+
+    @app.get("/sse/depends", dependencies=[Depends(verify_sse_api_key)])
+    async def depended(request: Request):
+        return {"ok": True}
+
+    client = TestClient(app)
+
+    # Unloaded YAML, missing sse section, or missing/None/incomplete auth/rateLimit sub-sections return HTTP 503.
+    for fake_cfg in (
+        None,
+        SimpleNamespace(),
+        SimpleNamespace(sse=SimpleNamespace()),
+        SimpleNamespace(sse=SimpleNamespace(authentication=None, rateLimit=SimpleNamespace(enabled=False))),
+        SimpleNamespace(
+            sse=SimpleNamespace(authentication=SimpleNamespace(enabled=True, validKeys=["k"]), rateLimit=None)
+        ),
+        SimpleNamespace(
+            sse=SimpleNamespace(authentication=SimpleNamespace(), rateLimit=SimpleNamespace(enabled=False))
+        ),
+        SimpleNamespace(sse=SimpleNamespace(authentication=SimpleNamespace(enabled=True, validKeys=["k"]))),
+        SimpleNamespace(
+            sse=SimpleNamespace(
+                authentication=SimpleNamespace(enabled=True, validKeys=["k"]),
+                rateLimit=SimpleNamespace(),
+            )
+        ),
+        SimpleNamespace(
+            sse=SimpleNamespace(
+                authentication=SimpleNamespace(enabled=True, validKeys=["k"]),
+                rateLimit=SimpleNamespace(enabled=True),
+            )
+        ),
+    ):
+        monkeypatch.setattr(config, "get_yml_config", lambda cfg=fake_cfg: cfg)
+        for path in ("/sse/decorated", "/sse/depends"):
+            resp = client.get(path, headers={"X-API-Key": "k"})
+            assert resp.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_auth_off_rate_limits_by_client_ip_preventing_key_rotation_eviction(monkeypatch):
+    monkeypatch.setenv("PYPEPPER_SSE_ALLOW_AUTH_OFF", "1")
+    monkeypatch.setattr(
+        config,
+        "get_yml_config",
+        lambda: _build_sse_config(auth_enabled=False, rate_enabled=True, max_requests=2),
+    )
+
+    @require_sse_api_key
+    async def endpoint(request: Request):
+        return {"ok": True}
+
+    # Attacker rotating dummy X-API-Key headers from the same IP shares 1 IP bucket (no 10k bucket eviction).
+    for idx in range(2):
+        req = _mock_request(headers={"X-API-Key": f"rotated-key-{idx}"}, client_host="10.0.0.99")
+        assert await endpoint(req) == {"ok": True}
+
+    with pytest.raises(HTTPException) as exc_info:
+        await endpoint(_mock_request(headers={"X-API-Key": "rotated-key-2"}, client_host="10.0.0.99"))
+    assert exc_info.value.status_code == 429
+    assert list(sse_security._rate_limit_buckets.keys()) == ["rate_limit:10.0.0.99"]
+
+    # Client=None (e.g. UDS) shares fallback bucket "__unknown__" cleanly.
+    req_no_client_1 = SimpleNamespace(
+        headers={"X-API-Key": "k1"}, query_params={}, state=SimpleNamespace(), client=None
+    )
+    req_no_client_2 = SimpleNamespace(
+        headers={"X-API-Key": "k2"}, query_params={}, state=SimpleNamespace(), client=None
+    )
+    req_no_client_3 = SimpleNamespace(
+        headers={"X-API-Key": "k3"}, query_params={}, state=SimpleNamespace(), client=None
+    )
+    assert await endpoint(req_no_client_1) == {"ok": True}
+    assert await endpoint(req_no_client_2) == {"ok": True}
+    with pytest.raises(HTTPException) as uds_exc:
+        await endpoint(req_no_client_3)
+    assert uds_exc.value.status_code == 429
+    assert "rate_limit:__unknown__" in sse_security._rate_limit_buckets
+
+
+def test_rate_limit_rejects_boolean_or_infinite_limit(monkeypatch):
+    for bad_limit in (True, float("inf")):
+        monkeypatch.setattr(
+            config,
+            "get_yml_config",
+            lambda limit=bad_limit: _build_sse_config(rate_enabled=True, max_requests=limit),  # type: ignore[arg-type]
+        )
+        assert SSESecurityManager.check_rate_limit("bad-limit-client") is False
+
+
+def test_auth_normalize_valid_keys_ignores_empty_and_non_string(monkeypatch):
+    from pypepper.network.http._auth import normalize_valid_keys
+
+    assert normalize_valid_keys(["", 123, "k"]) == ["k"]
+    assert normalize_valid_keys("scalar") == []
+    assert normalize_valid_keys(123) == []
+
+    monkeypatch.setattr(
+        config,
+        "get_yml_config",
+        lambda: _build_sse_config(auth_enabled=True, valid_keys=["", 123, "k"]),  # type: ignore[list-item]
+    )
+    assert SSESecurityManager.validate_api_key("") is False
+    assert SSESecurityManager.validate_api_key("k") is True
