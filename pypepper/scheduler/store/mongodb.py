@@ -13,12 +13,14 @@ from mongoengine.connection import get_db
 from pymongo.errors import DuplicateKeyError
 
 from pypepper.helper.db import mongodb as mongodb_helper
+from pypepper.helper.db.uri import validate_port, validate_uri
 from pypepper.scheduler.store.interfaces import IJobStore, JobRecord, validate_list_pagination
 from pypepper.scheduler.store.lifecycle import existing_statuses_put_may_replace
 
 _DEFAULT_ALIAS = "pypepper_scheduler_jobs"
 COLLECTION_NAME = "scheduler_jobs"
 LIST_INDEX_NAME = "idx_scheduler_jobs_channel_created_id"
+GLOBAL_LIST_INDEX_NAME = "idx_scheduler_jobs_created_id"
 _ACTIVE_LOCK = Lock()
 _ACTIVE_STORES: WeakValueDictionary[str, MongoJobStore] = WeakValueDictionary()
 
@@ -79,24 +81,56 @@ def _dict_to_record(doc: Mapping[str, Any]) -> JobRecord:
     )
 
 
+def build_mongo_config(**kwargs: Any) -> mongodb_helper.Config:
+    """Validate and normalize MongoJobStore configuration before mutating active aliases."""
+    raw_port = kwargs.get("port")
+    if raw_port is None:
+        port = 27017
+    elif isinstance(raw_port, bool):
+        raise ValueError(f"invalid port: {raw_port!r}")
+    else:
+        try:
+            port = validate_port(int(raw_port))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid port: {raw_port!r}") from exc
+
+    raw_alias = kwargs.get("alias")
+    if raw_alias is None:
+        alias = _DEFAULT_ALIAS
+    elif not isinstance(raw_alias, str) or not raw_alias.strip():
+        raise ValueError("invalid mongodb alias")
+    else:
+        alias = raw_alias
+
+    raw_uri = kwargs.get("uri")
+    if raw_uri is not None and raw_uri != "":
+        uri: str | None = validate_uri(raw_uri, backend="mongodb", allowed_schemes=("mongodb", "mongodb+srv"))
+    else:
+        uri = None
+
+    cfg = mongodb_helper.Config(
+        uri=uri,
+        username=kwargs.get("username"),
+        password=kwargs.get("password"),
+        host=kwargs.get("host"),
+        port=port,
+        db=kwargs.get("db"),
+        auth_source=kwargs.get("auth_source") or "admin",
+        uuid_representation=kwargs.get("uuid_representation") or "standard",
+        alias=alias,
+    )
+    if not cfg.uri and not (cfg.username and cfg.password and cfg.host and cfg.db):
+        raise ValueError("mongodb job store requires uri=... or username, password, host, and db")
+    return cfg
+
+
 class MongoJobStore(IJobStore):
     """Upsert job snapshots into MongoDB collection ``scheduler_jobs``."""
 
-    def __init__(self, **kwargs: Any) -> None:
-        cfg = mongodb_helper.Config(
-            uri=kwargs.get("uri"),
-            username=kwargs.get("username"),
-            password=kwargs.get("password"),
-            host=kwargs.get("host"),
-            port=int(kwargs.get("port") or 27017),
-            db=kwargs.get("db"),
-            auth_source=kwargs.get("auth_source") or "admin",
-            uuid_representation=kwargs.get("uuid_representation") or "standard",
-        )
-        self._alias: str = kwargs.get("alias") or _DEFAULT_ALIAS
+    def __init__(self, *, _config: mongodb_helper.Config | None = None, **kwargs: Any) -> None:
+        cfg = _config if _config is not None else build_mongo_config(**kwargs)
+        self._alias: str = cfg.alias
         self._closed = False
-        if not cfg.uri and not (cfg.username and cfg.password and cfg.host and cfg.db):
-            raise ValueError("mongodb job store requires uri=... or username, password, host, and db")
 
         with _ACTIVE_LOCK:
             prev = _ACTIVE_STORES.get(self._alias)
@@ -143,6 +177,10 @@ class MongoJobStore(IJobStore):
                 collection.create_index(
                     [("channel_id", 1), ("created", 1), ("_id", 1)],
                     name=LIST_INDEX_NAME,
+                )
+                collection.create_index(
+                    [("created", 1), ("_id", 1)],
+                    name=GLOBAL_LIST_INDEX_NAME,
                 )
                 self._collection = collection
             return self._collection

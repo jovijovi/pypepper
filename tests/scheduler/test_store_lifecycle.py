@@ -68,9 +68,33 @@ def test_configure_mongodb_twice_closes_previous_cleanly_after_validation(monkey
     reset_job_store()
     try:
         first = configure_job_store("mongodb", uri="mongodb://u:p@localhost:27017/db1")
-        # Invalid second call must NOT close the active first store.
+        # Invalid second call (missing fields, bad uri, or invalid port) must NOT close active first store.
         with pytest.raises(ValueError, match="requires uri"):
             configure_job_store("mongodb", host="localhost")
+        with pytest.raises(ValueError, match="uri scheme"):
+            configure_job_store("mongodb", uri="http://localhost:27017/db2")
+        with pytest.raises(ValueError, match="invalid port"):
+            configure_job_store(
+                "mongodb",
+                username="u",
+                password="p",
+                host="localhost",
+                port="bad",
+                db="db2",
+            )
+        with pytest.raises(ValueError, match="invalid port"):
+            configure_job_store(
+                "mongodb",
+                username="u",
+                password="p",
+                host="localhost",
+                port=True,
+                db="db2",
+            )
+        with pytest.raises(ValueError, match="invalid mongodb alias"):
+            configure_job_store("mongodb", uri="mongodb://u:p@localhost:27017/db2", alias="   ")
+        with pytest.raises(ValueError, match="invalid mongodb alias"):
+            configure_job_store("mongodb", uri="mongodb://u:p@localhost:27017/db2", alias=123)
         assert isinstance(first, mongo_store_mod.MongoJobStore)
         assert first._get_collection() is fake_col
 

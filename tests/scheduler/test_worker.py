@@ -73,6 +73,13 @@ def _make_job(channel_id: str, name: str, work) -> Job:
     return job
 
 
+async def _wait_until_set(evt: threading.Event, timeout: float = 2.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not evt.is_set() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.01)
+    assert evt.is_set()
+
+
 @pytest.mark.asyncio
 async def test_run_forever_continues_after_job_failure():
     executed = []
@@ -467,3 +474,152 @@ async def test_run_forever_drains_after_stopped_redelivery(monkeypatch):
     assert job_fail._fsm.current().value == Status.FAILED
     assert job_ok._fsm.current().value == Status.COMPLETED
     assert chan.length() == 0
+
+
+@pytest.mark.asyncio
+async def test_worker_process_external_cancelled_error_cancels_cooperative_workflow():
+    from pypepper.scheduler.base import CANCEL_EVENT_KEY
+
+    started = threading.Event()
+    saw_cancel = threading.Event()
+    wf_done = threading.Event()
+
+    def work(task, context):
+        try:
+            started.set()
+            cancel_evt = context.context.get(CANCEL_EVENT_KEY)
+            assert isinstance(cancel_evt, threading.Event)
+            if cancel_evt.wait(timeout=5.0):
+                saw_cancel.set()
+        finally:
+            wf_done.set()
+
+    job = _make_job("cancel-coop", "wait-cancel", work)
+    assert job.save() is True
+    chan = Channel()
+    assert await chan.send(job) == "ok"
+
+    run_task = asyncio.create_task(Worker(chan).run_once())
+    await _wait_until_set(started)
+
+    run_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run_task, timeout=2.0)
+
+    assert wf_done.is_set() is True
+    assert saw_cancel.is_set() is True
+    assert job.status == Status.CANCELLED.value
+    durable = Job.get_saved(job.id)
+    assert durable is not None
+    assert durable.status == Status.CANCELLED.value
+
+
+@pytest.mark.asyncio
+async def test_worker_process_external_cancel_bounded_for_uncooperative_workflow_and_run_save(monkeypatch):
+    # 1. Uncooperative blocking workflow: task.cancel() still returns promptly and persists Cancelled.
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def stubborn_work(task, context):
+        try:
+            started.set()
+            release.wait(timeout=5.0)
+        finally:
+            finished.set()
+
+    job1 = _make_job("cancel-uncoop", "stubborn", stubborn_work)
+    assert job1.save() is True
+    chan1 = Channel()
+    assert await chan1.send(job1) == "ok"
+
+    task1 = asyncio.create_task(Worker(chan1).run_once())
+    try:
+        await _wait_until_set(started)
+
+        task1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task1, timeout=2.0)
+
+        assert job1.status == Status.CANCELLED.value
+        durable1 = Job.get_saved(job1.id)
+        assert durable1 is not None
+        assert durable1.status == Status.CANCELLED.value
+    finally:
+        release.set()
+        finished.wait(timeout=2.0)
+
+    # 2. External cancel during RUN snapshot Job.save(): durable converges to Cancelled.
+    save_entered = threading.Event()
+    save_release = threading.Event()
+    orig_save = Job.save
+    ran_wf = []
+
+    def gated_run_save(self):
+        if self._current_status() == Status.IN_PROGRESS.value:
+            save_entered.set()
+            save_release.wait(timeout=5.0)
+        return orig_save(self)
+
+    monkeypatch.setattr(Job, "save", gated_run_save)
+    job2 = _make_job("cancel-during-run-save", "noop", lambda t, c: ran_wf.append(1))
+    assert orig_save(job2) is True
+    chan2 = Channel()
+    assert await chan2.send(job2) == "ok"
+
+    task2 = asyncio.create_task(Worker(chan2).run_once())
+    try:
+        await _wait_until_set(save_entered)
+
+        task2.cancel()
+        save_release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task2, timeout=2.0)
+
+        assert ran_wf == []
+        assert job2.status == Status.CANCELLED.value
+        durable2 = Job.get_saved(job2.id)
+        assert durable2 is not None
+        assert durable2.status == Status.CANCELLED.value
+    finally:
+        save_release.set()
+
+
+@pytest.mark.asyncio
+async def test_worker_external_cancel_keeps_already_terminal_and_ignores_cancelled_wf_error():
+    from pypepper.scheduler.worker import _cancel_job_on_external_cancel
+
+    # Already-completed job remains Completed when _cancel_job_on_external_cancel fires late.
+    done_job = _make_job("already-done-ext", "ok", lambda t, c: None)
+    done_job.apply_event(events.RUN)
+    done_job.apply_event(events.COMPLETE)
+    assert done_job.save() is True
+    _cancel_job_on_external_cancel(done_job)
+    assert done_job.status == Status.COMPLETED.value
+
+    # Cancelled workflow exiting with an exception during bounded join does not swallow CancelledError.
+    started = threading.Event()
+    release = threading.Event()
+
+    def failing_wf(task, context):
+        started.set()
+        release.wait(timeout=5.0)
+        raise RuntimeError("wf error after cancel")
+
+    job = _make_job("cancel-wf-err", "fail-on-exit", failing_wf)
+    assert job.save() is True
+    chan = Channel()
+    assert await chan.send(job) == "ok"
+
+    task = asyncio.create_task(Worker(chan).run_once())
+    try:
+        await _wait_until_set(started)
+
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2.0)
+
+        assert job.status == Status.CANCELLED.value
+    finally:
+        release.set()

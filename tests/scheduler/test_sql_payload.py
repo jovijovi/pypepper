@@ -141,3 +141,153 @@ def test_sql_job_store_dispose_close_and_context_manager(monkeypatch):
     assert disposed["count"] == 1
     store.close()
     assert disposed["count"] == 2
+
+
+def test_ensure_schema_upgrades_mysql_legacy_text_payload_to_longtext_and_adds_global_index(monkeypatch):
+    from sqlalchemy.dialects import mysql as mysql_dialect
+
+    executed: list[str] = []
+    created_indexes: list[str] = []
+
+    engine = MagicMock()
+    engine.dialect.name = "mysql"
+    conn = MagicMock()
+
+    def _capture_execute(clause, *_args, **_kwargs):
+        executed.append(str(getattr(clause, "text", clause)))
+
+    conn.execute.side_effect = _capture_execute
+    begin_cm = MagicMock()
+    begin_cm.__enter__.return_value = conn
+    begin_cm.__exit__.return_value = False
+    engine.begin.return_value = begin_cm
+
+    inspector = MagicMock()
+    inspector.get_table_names.return_value = [sql_mod.TABLE_NAME]
+    inspector.get_columns.return_value = [
+        {"name": "id", "type": "VARCHAR(36)"},
+        {"name": "payload", "type": mysql_dialect.TEXT()},
+    ]
+    inspector.get_indexes.return_value = [
+        {"name": sql_mod.CHANNEL_INDEX_NAME, "column_names": ["channel_id"]},
+        {"name": sql_mod.LIST_INDEX_NAME, "column_names": ["channel_id", "created", "id"]},
+    ]
+    monkeypatch.setattr(sql_mod, "inspect", lambda _engine: inspector)
+    monkeypatch.setattr(sql_mod._metadata, "create_all", lambda _engine: None)
+    monkeypatch.setattr(
+        sql_mod._global_list_index,
+        "create",
+        lambda _eng, checkfirst=True: created_indexes.append(sql_mod.GLOBAL_LIST_INDEX_NAME),
+    )
+
+    sql_mod._ensure_schema(engine)
+
+    assert any("MODIFY COLUMN payload LONGTEXT" in stmt for stmt in executed)
+    assert created_indexes == [sql_mod.GLOBAL_LIST_INDEX_NAME]
+
+
+def test_sql_put_retries_on_mysql_1213_deadlock_and_reraises_other_errors(monkeypatch):
+    from datetime import UTC, datetime
+
+    import pytest
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import OperationalError
+
+    from pypepper.scheduler.status import Status
+    from pypepper.scheduler.store.interfaces import JobRecord
+
+    engine = create_engine("sqlite:///:memory:")
+    monkeypatch.setattr(sql_mod, "_engine_from_config", lambda backend, **kw: engine)
+    store = sql_mod.SqlJobStore("mysql", uri="sqlite:///:memory:")
+    now = datetime.now(UTC).isoformat()
+    rec = JobRecord(
+        id="dl-1",
+        category="c",
+        channel_id="ch",
+        status=Status.SCHEDULED.value,
+        created=now,
+        updated=now,
+        workflow_count=0,
+        version=1,
+    )
+    assert store.put(rec) is True
+
+    class _Orig1213(Exception):
+        def __init__(self) -> None:
+            self.args = (1213, "Deadlock found")
+
+    class _OrigOther(Exception):
+        def __init__(self) -> None:
+            self.args = (2006, "MySQL server has gone away")
+
+    calls = {"n": 0}
+    orig_update = sql_mod._update_if_allowed
+
+    def _deadlock_once(conn, rid, values, may_replace):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OperationalError("UPDATE", {}, _Orig1213())
+        return orig_update(conn, rid, values, may_replace)
+
+    monkeypatch.setattr(sql_mod, "_update_if_allowed", _deadlock_once)
+    upd = JobRecord(
+        id="dl-1",
+        category="c",
+        channel_id="ch",
+        status=Status.IN_PROGRESS.value,
+        created=now,
+        updated=now,
+        workflow_count=0,
+        version=1,
+    )
+    assert store.put(upd) is True
+    assert calls["n"] == 2
+
+    # Outer INSERT path also retries MySQL 1213 deadlock, whereas non-1213 propagates immediately.
+    orig_begin = engine.begin
+    insert_1213_calls = {"n": 0}
+
+    def _insert_deadlock_once():
+        insert_1213_calls["n"] += 1
+        if insert_1213_calls["n"] == 1:
+            raise OperationalError("INSERT", {}, _Orig1213())
+        return orig_begin()
+
+    monkeypatch.setattr(engine, "begin", _insert_deadlock_once)
+    assert (
+        store.put(
+            JobRecord(
+                id="dl-2",
+                category="c",
+                channel_id="ch",
+                status=Status.SCHEDULED.value,
+                created=now,
+                updated=now,
+                workflow_count=0,
+                version=1,
+            )
+        )
+        is True
+    )
+    assert insert_1213_calls["n"] == 2
+
+    insert_error_calls = {"n": 0}
+
+    def _insert_other_error():
+        insert_error_calls["n"] += 1
+        raise OperationalError("INSERT", {}, _OrigOther())
+
+    monkeypatch.setattr(engine, "begin", _insert_other_error)
+    with pytest.raises(OperationalError):
+        store.put(rec)
+    assert insert_error_calls["n"] == 1
+
+    monkeypatch.setattr(engine, "begin", orig_begin)
+    monkeypatch.setattr(
+        sql_mod,
+        "_update_if_allowed",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OperationalError("UPDATE", {}, _OrigOther())),
+    )
+    with pytest.raises(OperationalError):
+        store.put(upd)
+    store.close()

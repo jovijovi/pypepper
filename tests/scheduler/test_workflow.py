@@ -740,3 +740,55 @@ def test_soft_timeout_pool_uses_daemon_threads_and_shutdown_clears_ref():
     recreated = wf._soft_timeout_pool()
     assert recreated is not pool
     wf.shutdown_soft_timeout_pool()
+
+
+def test_execute_once_atomic_inflight_reservation_blocks_concurrent_submit(monkeypatch):
+    from pypepper.scheduler import workflow as wf
+
+    submit_entered = threading.Event()
+    submit_release = threading.Event()
+    submit_calls = {"n": 0}
+    real_pool = ThreadPoolExecutor(max_workers=2)
+
+    class _GatedPool:
+        def submit(self, fn, *args, **kwargs):
+            submit_calls["n"] += 1
+            submit_entered.set()
+            assert submit_release.wait(timeout=5.0)
+            return real_pool.submit(fn, *args, **kwargs)
+
+    monkeypatch.setattr(wf, "_soft_timeout_pool", lambda: _GatedPool())
+
+    task = _task("atomic-reserve", CallableExecutor(lambda t, c: "ok"), round_timeout=2)
+    t1_res: list[object] = []
+    t1 = threading.Thread(target=lambda: t1_res.append(Workflow._execute_once(task)), daemon=True)
+    t1.start()
+    try:
+        assert submit_entered.wait(timeout=2.0)
+        # Concurrent caller for the same task.id sees reservation placeholder and fails fast.
+        with pytest.raises(TimeoutError, match="execute still running"):
+            Workflow._execute_once(task)
+        assert submit_calls["n"] == 1
+    finally:
+        submit_release.set()
+        t1.join(timeout=2.0)
+        real_pool.shutdown(wait=True)
+
+    assert not t1.is_alive()
+    assert t1_res == ["ok"]
+    assert task.id not in wf._inflight
+
+
+def test_execute_once_cleans_placeholder_when_pool_submit_raises(monkeypatch):
+    from pypepper.scheduler import workflow as wf
+
+    class _BoomPool:
+        def submit(self, fn, *args, **kwargs):
+            raise RuntimeError("pool down")
+
+    monkeypatch.setattr(wf, "_soft_timeout_pool", lambda: _BoomPool())
+    task = _task("reserve-err", CallableExecutor(lambda t, c: "ok"), round_timeout=1)
+
+    with pytest.raises(RuntimeError, match="pool down"):
+        Workflow._execute_once(task)
+    assert task.id not in wf._inflight

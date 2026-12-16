@@ -162,15 +162,12 @@ def configure_job_store(backend: Backend = "memory", **kwargs: Any) -> IJobStore
             feature="'mongodb' job store",
         )
         mongo_job_store_cls = mongo_mod.MongoJobStore
-        if not kwargs.get("uri") and not (
-            kwargs.get("username") and kwargs.get("password") and kwargs.get("host") and kwargs.get("db")
-        ):
-            raise ValueError("mongodb job store requires uri=... or username, password, host, and db")
-        target_alias = kwargs.get("alias") or mongo_mod._DEFAULT_ALIAS
+        cfg = mongo_mod.build_mongo_config(**kwargs)
+        target_alias = cfg.alias
         prev_store = get_job_store()
         if isinstance(prev_store, mongo_job_store_cls) and prev_store._alias == target_alias:
             prev_store.close()
-        store = mongo_job_store_cls(**kwargs)
+        store = mongo_job_store_cls(_config=cfg)
     else:
         raise ValueError(f"unsupported job store backend: {backend!r}")
 

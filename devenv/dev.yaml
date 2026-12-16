@@ -14,7 +14,7 @@ services:
       - ./init/mysql/table.sql:/docker-entrypoint-initdb.d/2_table.sql
       - ./init/mysql/scheduler_jobs.sql:/docker-entrypoint-initdb.d/3_scheduler_jobs.sql
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     networks:
       - devenv-network-pypepper
 
@@ -31,18 +31,22 @@ services:
       - ../.data/mongodb_data:/data/db
       - ./init/mongodb/user.js:/docker-entrypoint-initdb.d/1_user.js
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     networks:
       - devenv-network-pypepper
 
   mongo-express:
     container_name: devenv_mongo_express_pypepper
     image: mongo-express:1.0.2-20-alpine3.19
+    profiles: ["ui"]
     restart: always
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     environment:
       ME_CONFIG_MONGODB_URL: mongodb://root:example@mongo:27017/
+      ME_CONFIG_BASICAUTH: "true"
+      ME_CONFIG_BASICAUTH_USERNAME: ${ME_CONFIG_BASICAUTH_USERNAME:-admin}
+      ME_CONFIG_BASICAUTH_PASSWORD: ${ME_CONFIG_BASICAUTH_PASSWORD:-example}
     networks:
       - devenv-network-pypepper
 
@@ -58,7 +62,7 @@ services:
       - ../.data/postgres_data:/var/lib/postgresql
       - ./init/postgres:/docker-entrypoint-initdb.d
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     networks:
       - devenv-network-pypepper
 
@@ -68,8 +72,8 @@ services:
     image: jaegertracing/all-in-one:1.76.0
     restart: unless-stopped
     ports:
-      - "16686:16686"
-      - "4317:4317"
-      - "4318:4318"
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
     networks:
       - devenv-network-pypepper

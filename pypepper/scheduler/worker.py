@@ -28,6 +28,7 @@ _FOLLOW_WITHOUT_RUN = frozenset(
         Status.CANCELLED.value,
     }
 )
+_CANCEL_WORKFLOW_WAIT_TIMEOUT = 0.5
 
 
 class _JobAlreadyCancelledError(RuntimeError):
@@ -137,6 +138,29 @@ def _ensure_cancelled_persisted_logged(job: Job, *, cause: BaseException | None 
         raise
 
 
+def _consume_task_exception(task: asyncio.Task[object]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+def _cancel_job_on_external_cancel(job: Job) -> None:
+    """Cancel non-terminal jobs atomically on external Worker cancellation and persist."""
+    try:
+        with job._lock:
+            current = job._current_status()
+            already_cancelled = current == Status.CANCELLED.value
+            if not already_cancelled and current not in (Status.COMPLETED.value, Status.FAILED.value):
+                job.apply_event(events.CANCEL)
+                job._cancel_event.set()
+                job.share_cancel_event()
+        if already_cancelled:
+            _ensure_cancelled_persisted_logged(job)
+        else:
+            persist_snapshot_with_occ_refresh(job)
+    except Exception as exc:
+        log.error(f"Job external cancel compensation failed: id={job.id}: {exc}")
+
+
 class Worker:
     """Consume jobs from a channel and run their workflows."""
 
@@ -236,6 +260,23 @@ class Worker:
         )
         raise save_exc
 
+    async def _compensate_external_cancel(
+        self,
+        job: Job,
+        inflight_wf_task: asyncio.Task[object] | None = None,
+    ) -> None:
+        """Transition non-terminal jobs to Cancelled, notify tasks, and bounded-join workflow thread."""
+        await asyncio.shield(asyncio.to_thread(_cancel_job_on_external_cancel, job))
+        if inflight_wf_task is not None and not inflight_wf_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(inflight_wf_task), timeout=_CANCEL_WORKFLOW_WAIT_TIMEOUT)
+            except TimeoutError:
+                log.warn(
+                    f"Timed out waiting {_CANCEL_WORKFLOW_WAIT_TIMEOUT}s for cancelled workflow thread: id={job.id}"
+                )
+            except Exception as exc:
+                log.debug(f"Cancelled workflow thread exited with error (ignored): id={job.id}, error={exc}")
+
     async def _process(self, job: Job) -> None:
         with job._lock:
             if job._current_status() == Status.CANCELLED.value:
@@ -249,103 +290,114 @@ class Worker:
             await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
             return
 
+        inflight_wf_task: asyncio.Task[object] | None = None
         try:
-            existing = await asyncio.to_thread(Job.get_saved, job.id)
-            if existing is None:
-                healed = await asyncio.to_thread(job.save)
-                if not healed and await asyncio.to_thread(Job.get_saved, job.id) is None:
-                    raise RuntimeError(f"Job Scheduled persist failed before RUN: id={job.id}")
-        except Exception as heal_exc:
-            log.error(f"Job missing Scheduled snapshot before RUN: id={job.id}, error={heal_exc}")
-            await self._fail_or_restore_after_run_persist(job, prev_state, prev_status, heal_exc)
-            return
+            try:
+                existing = await asyncio.to_thread(Job.get_saved, job.id)
+                if existing is None:
+                    healed = await asyncio.to_thread(job.save)
+                    if not healed and await asyncio.to_thread(Job.get_saved, job.id) is None:
+                        raise RuntimeError(f"Job Scheduled persist failed before RUN: id={job.id}")
+            except Exception as heal_exc:
+                log.error(f"Job missing Scheduled snapshot before RUN: id={job.id}, error={heal_exc}")
+                await self._fail_or_restore_after_run_persist(job, prev_state, prev_status, heal_exc)
+                return
 
-        with job._lock:
-            if job._current_status() == Status.CANCELLED.value:
-                cancelled_before_run = True
-            else:
-                cancelled_before_run = False
-                job.apply_event(events.RUN)
-        if cancelled_before_run:
-            log.info(f"Job cancelled before RUN, skip: id={job.id}")
-            await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
-            return
-
-        try:
-            applied = await asyncio.to_thread(job.save)
-        except Exception as save_exc:
-            await self._fail_or_restore_after_run_persist(job, prev_state, prev_status, save_exc)
-            return
-
-        if not applied:
-            durable = await asyncio.to_thread(Job.get_saved, job.id)
-            durable_status = None if durable is None else durable.status
-            if durable_status == Status.CANCELLED.value:
-                _sync_cancelled_locked(job)
+            with job._lock:
+                if job._current_status() == Status.CANCELLED.value:
+                    cancelled_before_run = True
+                else:
+                    cancelled_before_run = False
+                    job.apply_event(events.RUN)
+            if cancelled_before_run:
+                log.info(f"Job cancelled before RUN, skip: id={job.id}")
                 await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
                 return
-            if durable is not None and durable_status in _FOLLOW_WITHOUT_RUN:
-                followed = _follow_durable_status(job, durable_status)
-                if not followed:
-                    log.info(f"Job cancelled before following durable {durable_status}: id={job.id}")
-                    await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
-                    return
-                log.info(f"Job RUN snapshot skipped; following durable {durable_status}: id={job.id}")
-                return
-            await self._fail_or_restore_after_run_persist(
-                job,
-                prev_state,
-                prev_status,
-                RuntimeError(f"Job RUN persist skipped: id={job.id}, durable={durable_status}"),
-            )
-            return
 
-        try:
-            workflows = getattr(job, "workflows", None) or []
-            job.share_cancel_event()
-            for workflow in workflows:
-                if job.is_cancelled():
-                    log.info(f"Job cancelled between workflows: id={job.id}")
+            try:
+                applied = await asyncio.to_thread(job.save)
+            except Exception as save_exc:
+                await self._fail_or_restore_after_run_persist(job, prev_state, prev_status, save_exc)
+                return
+
+            if not applied:
+                durable = await asyncio.to_thread(Job.get_saved, job.id)
+                durable_status = None if durable is None else durable.status
+                if durable_status == Status.CANCELLED.value:
+                    _sync_cancelled_locked(job)
                     await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
                     return
-                # Workflow.run is sync; run it in a worker thread.
-                await asyncio.to_thread(workflow.run)
-        except Exception as e:
-            if job.is_cancelled():
-                log.info(f"Job cancelled (workflow error ignored): id={job.id}, error={e}")
-                await asyncio.to_thread(_ensure_cancelled_persisted_logged, job, cause=e)
+                if durable is not None and durable_status in _FOLLOW_WITHOUT_RUN:
+                    followed = _follow_durable_status(job, durable_status)
+                    if not followed:
+                        log.info(f"Job cancelled before following durable {durable_status}: id={job.id}")
+                        await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
+                        return
+                    log.info(f"Job RUN snapshot skipped; following durable {durable_status}: id={job.id}")
+                    return
+                await self._fail_or_restore_after_run_persist(
+                    job,
+                    prev_state,
+                    prev_status,
+                    RuntimeError(f"Job RUN persist skipped: id={job.id}, durable={durable_status}"),
+                )
                 return
+
             try:
-                applied_terminal = await asyncio.to_thread(_transition_and_save_terminal, job, events.FAIL)
+                workflows = getattr(job, "workflows", None) or []
+                job.share_cancel_event()
+                for workflow in workflows:
+                    if job.is_cancelled():
+                        log.info(f"Job cancelled between workflows: id={job.id}")
+                        await asyncio.to_thread(_ensure_cancelled_persisted_logged, job)
+                        return
+                    # Workflow.run is sync; shield inner Task so outer cancel cannot sever joinability.
+                    inflight_wf_task = asyncio.create_task(asyncio.to_thread(workflow.run))
+                    inflight_wf_task.add_done_callback(_consume_task_exception)
+                    await asyncio.shield(inflight_wf_task)
+                    inflight_wf_task = None
+            except Exception as e:
+                inflight_wf_task = None
+                if job.is_cancelled():
+                    log.info(f"Job cancelled (workflow error ignored): id={job.id}, error={e}")
+                    await asyncio.to_thread(_ensure_cancelled_persisted_logged, job, cause=e)
+                    return
+                try:
+                    applied_terminal = await asyncio.to_thread(_transition_and_save_terminal, job, events.FAIL)
+                except Exception as save_exc:
+                    if job.is_cancelled():
+                        log.error(
+                            f"Job cancelled but Cancelled persist failed: id={job.id}; retry job.save only: {save_exc}"
+                        )
+                        raise save_exc from e
+                    log.error(
+                        f"Job failed: id={job.id}, error={e}; "
+                        f"terminal persist also failed (retry job.save only): {save_exc}"
+                    )
+                    raise e from save_exc
+                if not applied_terminal:
+                    log.info(f"Job cancelled (workflow error ignored): id={job.id}, error={e}")
+                    return
+                log.error(f"Job failed: id={job.id}, error={e}")
+                raise
+
+            try:
+                applied_terminal = await asyncio.to_thread(_transition_and_save_terminal, job, events.COMPLETE)
             except Exception as save_exc:
                 if job.is_cancelled():
                     log.error(
                         f"Job cancelled but Cancelled persist failed: id={job.id}; retry job.save only: {save_exc}"
                     )
-                    raise save_exc from e
-                log.error(
-                    f"Job failed: id={job.id}, error={e}; "
-                    f"terminal persist also failed (retry job.save only): {save_exc}"
-                )
-                raise e from save_exc
+                else:
+                    log.error(
+                        f"Job completed but terminal persist failed: id={job.id}; "
+                        f"retry job.save only (do not re-run workflows): {save_exc}"
+                    )
+                raise
             if not applied_terminal:
-                log.info(f"Job cancelled (workflow error ignored): id={job.id}, error={e}")
+                log.info(f"Job cancelled before complete: id={job.id}")
                 return
-            log.error(f"Job failed: id={job.id}, error={e}")
+            log.info(f"Job completed: id={job.id}")
+        except asyncio.CancelledError:
+            await self._compensate_external_cancel(job, inflight_wf_task)
             raise
-
-        try:
-            applied_terminal = await asyncio.to_thread(_transition_and_save_terminal, job, events.COMPLETE)
-        except Exception as save_exc:
-            if job.is_cancelled():
-                log.error(f"Job cancelled but Cancelled persist failed: id={job.id}; retry job.save only: {save_exc}")
-            else:
-                log.error(
-                    f"Job completed but terminal persist failed: id={job.id}; "
-                    f"retry job.save only (do not re-run workflows): {save_exc}"
-                )
-            raise
-        if not applied_terminal:
-            log.info(f"Job cancelled before complete: id={job.id}")
-            return
-        log.info(f"Job completed: id={job.id}")
