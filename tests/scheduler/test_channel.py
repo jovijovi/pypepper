@@ -502,5 +502,246 @@ def test_channel_paused_loop_deferred_fifo_stop_and_cross_loop_flush_guard():
         loop_b.close()
 
 
+def test_channel_closed_loop_with_deferred_puts_drains_after_stop_and_rebinds():
+    import time
+
+    chan = Channel()
+    loop_a = asyncio.new_event_loop()
+    loop_b = asyncio.new_event_loop()
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+    try:
+        # Paused receiver on loop_a defers foreign puts, then drains cleanly on stop.
+        t_a = loop_a.create_task(chan.receive())
+        loop_a.call_soon(loop_a.stop)
+        loop_a.run_forever()
+        assert chan.send_nowait("deferred-1") == "ok"
+        chan.request_stop()
+        assert loop_a.run_until_complete(asyncio.wait_for(t_a, timeout=1.0)) == "deferred-1"
+        loop_a.close()
+
+        # Closed previous loop with nonzero _receivers resets cleanly on new loop and preserves FIFO deferred order.
+        chan_rebind = Channel()
+        chan_rebind._receivers = 1
+        chan_rebind._loop = closed_loop
+        chan_rebind._deferred_puts.append("deferred-a")
+        assert chan_rebind.send_nowait("deferred-b") == "ok"
+        chan_rebind.request_stop()
+
+        assert loop_b.run_until_complete(asyncio.wait_for(chan_rebind.receive(), timeout=1.0)) == "deferred-a"
+        assert loop_b.run_until_complete(asyncio.wait_for(chan_rebind.receive(), timeout=1.0)) == "deferred-b"
+        assert loop_b.run_until_complete(asyncio.wait_for(chan_rebind.receive(), timeout=1.0)) is None
+
+        # Foreign loop slow-wait retry (loop stays running > 0.05s) and stop-before-callback fallback.
+        chan2 = Channel()
+        loop_f = asyncio.new_event_loop()
+        loop_f_ready = threading.Event()
+        in_stall = threading.Event()
+        release_stall = threading.Event()
+
+        def _run_foreign() -> None:
+            asyncio.set_event_loop(loop_f)
+            loop_f.call_soon(loop_f_ready.set)
+            loop_f.run_forever()
+
+        t = threading.Thread(target=_run_foreign, daemon=True)
+        t.start()
+        assert loop_f_ready.wait(2.0)
+
+        recv_fut = asyncio.run_coroutine_threadsafe(chan2.receive(), loop_f)
+        registered = threading.Event()
+        loop_f.call_soon_threadsafe(registered.set)
+        assert registered.wait(2.0)
+        while chan2._receivers == 0:
+            time.sleep(0.002)
+
+        def _stall(stop_loop: bool = False) -> None:
+            in_stall.set()
+            release_stall.wait(1.0)
+            if stop_loop:
+                loop_f.stop()
+
+        def _release_after(delay: float) -> None:
+            time.sleep(delay)
+            release_stall.set()
+
+        # Case A: foreign loop stays running beyond 0.05s timeout -> send_nowait loops and delivers.
+        in_stall.clear()
+        release_stall.clear()
+        loop_f.call_soon_threadsafe(_stall, False)
+        assert in_stall.wait(2.0)
+        threading.Thread(target=_release_after, args=(0.07,), daemon=True).start()
+        assert chan2.send_nowait("after-stall-sync") == "ok"
+        assert recv_fut.result(timeout=2.0) == "after-stall-sync"
+
+        # Case B: async send waits across 0.05s while foreign loop stays running.
+        recv_fut2 = asyncio.run_coroutine_threadsafe(chan2.receive(), loop_f)
+        while chan2._receivers == 0:
+            time.sleep(0.002)
+        in_stall.clear()
+        release_stall.clear()
+        loop_f.call_soon_threadsafe(_stall, False)
+        assert in_stall.wait(2.0)
+        threading.Thread(target=_release_after, args=(0.07,), daemon=True).start()
+        assert loop_b.run_until_complete(asyncio.wait_for(chan2.send("after-stall-async"), timeout=2.0)) == "ok"
+        assert recv_fut2.result(timeout=2.0) == "after-stall-async"
+
+        # Case C: foreign loop stops before _deliver runs -> send_nowait finishes via _put_deferred_locked.
+        recv_fut3 = asyncio.run_coroutine_threadsafe(chan2.receive(), loop_f)
+        while chan2._receivers == 0:
+            time.sleep(0.002)
+        in_stall.clear()
+        release_stall.clear()
+        loop_f.call_soon_threadsafe(_stall, True)
+        assert in_stall.wait(2.0)
+        threading.Thread(target=_release_after, args=(0.02,), daemon=True).start()
+        assert chan2.send_nowait("stopped-foreign") == "ok"
+        t.join(timeout=2.0)
+
+        async def _drain_recv3() -> object:
+            return await asyncio.wait_for(asyncio.wrap_future(recv_fut3, loop=loop_f), timeout=2.0)
+
+        assert loop_f.run_until_complete(_drain_recv3()) == "stopped-foreign"
+        loop_f.close()
+
+        # Sending after loop_f closed with _queue still bound to loop_f falls back cleanly to _deferred_puts.
+        assert chan2.send_nowait("after-loop-closed") == "ok"
+        chan2.request_stop()
+        assert loop_b.run_until_complete(asyncio.wait_for(chan2.receive(), timeout=1.0)) == "after-loop-closed"
+        assert loop_b.run_until_complete(asyncio.wait_for(chan2.receive(), timeout=1.0)) is None
+    finally:
+        if not loop_a.is_closed():
+            loop_a.close()
+        if not loop_b.is_closed():
+            loop_b.close()
+
+
+@pytest.mark.asyncio
+async def test_channel_foreign_closed_loop_commit_fallback_and_multi_receiver_release():
+    from concurrent.futures import Future
+
+    # Concurrent receivers on same loop: first release keeps _loop bound for second.
+    chan = Channel()
+    r1 = asyncio.create_task(chan.receive())
+    r2 = asyncio.create_task(chan.receive())
+    await asyncio.sleep(0)
+    assert await chan.send("one") == "ok"
+    assert await r1 == "one"
+    assert chan._loop is asyncio.get_running_loop()
+    assert chan._receivers == 1
+    chan.request_stop()
+    assert await r2 is None
+    assert chan._loop is None
+
+    # _send_with_commit falls back to _finish_unrunning_foreign_put when foreign loop stops before callback.
+    chan2 = Channel()
+    loop_f = asyncio.new_event_loop()
+    loop_ready = threading.Event()
+    in_stall = threading.Event()
+    release = threading.Event()
+
+    def _run_foreign() -> None:
+        asyncio.set_event_loop(loop_f)
+        loop_f.call_soon(loop_ready.set)
+        loop_f.run_forever()
+
+    t = threading.Thread(target=_run_foreign, daemon=True)
+    t.start()
+    assert loop_ready.wait(2.0)
+
+    recv_fut = asyncio.run_coroutine_threadsafe(chan2.receive(), loop_f)
+    while chan2._receivers == 0:
+        await asyncio.sleep(0.002)
+
+    def _stall_and_stop() -> None:
+        in_stall.set()
+        release.wait(1.0)
+        loop_f.stop()
+
+    loop_f.call_soon_threadsafe(_stall_and_stop)
+    while not in_stall.is_set():
+        await asyncio.sleep(0.002)
+
+    committed: list[str] = []
+    send_task = asyncio.create_task(
+        chan2._send_with_commit("stopped-async-foreign", on_committed=lambda: committed.append("yes"))
+    )
+    await asyncio.sleep(0.01)
+    release.set()
+    t.join(timeout=2.0)
+    assert await asyncio.wait_for(send_task, timeout=2.0) == "ok"
+    assert committed == ["yes"]
+
+    def _finish_foreign() -> object:
+        async def _drain() -> object:
+            return await asyncio.wait_for(asyncio.wrap_future(recv_fut, loop=loop_f), timeout=2.0)
+
+        try:
+            return loop_f.run_until_complete(_drain())
+        finally:
+            loop_f.close()
+
+    assert await asyncio.to_thread(_finish_foreign) == "stopped-async-foreign"
+
+    # Cancelling an async send while foreign loop is stalled claims and cancels cfut cleanly.
+    chan_cancel = Channel()
+    loop_c = asyncio.new_event_loop()
+    loop_c_ready = threading.Event()
+    c_in_stall = threading.Event()
+    c_release = threading.Event()
+
+    def _run_c() -> None:
+        asyncio.set_event_loop(loop_c)
+        loop_c.call_soon(loop_c_ready.set)
+        loop_c.run_forever()
+
+    tc = threading.Thread(target=_run_c, daemon=True)
+    tc.start()
+    assert loop_c_ready.wait(2.0)
+    recv_c = asyncio.run_coroutine_threadsafe(chan_cancel.receive(), loop_c)
+    while chan_cancel._receivers == 0:
+        await asyncio.sleep(0.002)
+
+    loop_c.call_soon_threadsafe(lambda: (c_in_stall.set(), c_release.wait(1.0)))
+    while not c_in_stall.is_set():
+        await asyncio.sleep(0.002)
+    cancelled_send = asyncio.create_task(chan_cancel.send("cancelled-in-flight"))
+    await asyncio.sleep(0.01)
+    cancelled_send.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled_send
+    c_release.set()
+    loop_c.call_soon_threadsafe(chan_cancel.request_stop)
+
+    def _finish_c() -> object:
+        async def _drain() -> object:
+            return await asyncio.wait_for(asyncio.wrap_future(recv_c, loop=loop_c), timeout=2.0)
+
+        return loop_c.run_until_complete(_drain())
+
+    loop_c.call_soon_threadsafe(loop_c.stop)
+    tc.join(timeout=2.0)
+    assert await asyncio.to_thread(_finish_c) is None
+    loop_c.close()
+
+    # Closed foreign loop fallback puts locally and runs on_committed cleanly.
+    cfut: Future[str] = Future()
+    closed_committed: list[str] = []
+    assert (
+        chan2._finish_unrunning_foreign_put(
+            loop_f,
+            "closed-fallback",
+            cfut,
+            on_committed=lambda: closed_committed.append("committed"),
+        )
+        == "ok"
+    )
+    assert cfut.result(timeout=1.0) == "ok"
+    assert closed_committed == ["committed"]
+    chan2.request_stop()
+    assert await chan2.receive() == "closed-fallback"
+    assert await chan2.receive() is None
+
+
 if __name__ == "__main__":
     pytest.main()

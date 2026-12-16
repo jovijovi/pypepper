@@ -254,7 +254,8 @@ class SqlJobStore(IJobStore):
         # Insert-first in an isolated transaction avoids MySQL InnoDB REPEATABLE READ
         # X,GAP locks from UPDATE-before-INSERT, and closing the failed tx before UPDATE
         # avoids S->X lock-conversion deadlocks on concurrent duplicate-key retries.
-        for _attempt in range(3):
+        _attempt = 0
+        while True:
             try:
                 try:
                     with self._engine.begin() as conn:
@@ -264,9 +265,9 @@ class SqlJobStore(IJobStore):
                     with self._engine.begin() as conn:
                         return _update_if_allowed(conn, record.id, update_values, may_replace)
             except OperationalError as exc:
-                if not _is_mysql_deadlock(exc) or _attempt == 2:
+                if not _is_mysql_deadlock(exc) or _attempt >= 2:
                     raise
-        return False
+                _attempt += 1
 
     def get(self, job_id: str) -> JobRecord | None:
         with self._engine.connect() as conn:

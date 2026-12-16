@@ -233,7 +233,7 @@ class Worker:
         prev_state: IState | None,
         prev_status: str,
         save_exc: BaseException,
-    ) -> None:
+    ) -> NoReturn:
         try:
             await asyncio.to_thread(_persist_failed_snapshot, job)
         except Exception as fail_save_exc:
@@ -301,7 +301,6 @@ class Worker:
             except Exception as heal_exc:
                 log.error(f"Job missing Scheduled snapshot before RUN: id={job.id}, error={heal_exc}")
                 await self._fail_or_restore_after_run_persist(job, prev_state, prev_status, heal_exc)
-                return
 
             with job._lock:
                 if job._current_status() == Status.CANCELLED.value:
@@ -318,7 +317,6 @@ class Worker:
                 applied = await asyncio.to_thread(job.save)
             except Exception as save_exc:
                 await self._fail_or_restore_after_run_persist(job, prev_state, prev_status, save_exc)
-                return
 
             if not applied:
                 durable = await asyncio.to_thread(Job.get_saved, job.id)
@@ -341,7 +339,6 @@ class Worker:
                     prev_status,
                     RuntimeError(f"Job RUN persist skipped: id={job.id}, durable={durable_status}"),
                 )
-                return
 
             try:
                 workflows = getattr(job, "workflows", None) or []

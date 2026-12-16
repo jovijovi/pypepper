@@ -228,8 +228,7 @@ class Workflow(IWorkflow):
             raise
 
         with _inflight_lock:
-            if _inflight.get(task.id) is placeholder:
-                _inflight[task.id] = future
+            _inflight[task.id] = future
         future.add_done_callback(_clear_inflight)
         try:
             return cast(object | None, future.result(timeout=timeout))

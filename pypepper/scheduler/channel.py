@@ -82,14 +82,12 @@ class Channel:
         rejected = self._check_enqueue_no_lock()
         if rejected is not None:
             return rejected
-        if self._deferred_puts:
+        queue_loop = getattr(self._queue, "_loop", None)
+        if self._deferred_puts or (queue_loop is not None and queue_loop.is_closed()):
             self._deferred_puts.append(value)
             return SEND_OK
-        try:
-            self._queue.put_nowait(value)
-            return SEND_OK
-        except QueueFull:
-            return SEND_FULL
+        self._queue.put_nowait(value)
+        return SEND_OK
 
     def _put_deferred_no_lock(
         self,
@@ -104,9 +102,8 @@ class Channel:
         self._deferred_puts.append(value)
         if on_committed is not None:
             on_committed()
-        if not target_loop.is_closed():
-            with contextlib.suppress(RuntimeError):
-                target_loop.call_soon_threadsafe(self._flush_deferred)
+        with contextlib.suppress(RuntimeError):
+            target_loop.call_soon_threadsafe(self._flush_deferred)
         return SEND_OK
 
     def _finish_unrunning_foreign_put(
@@ -120,8 +117,7 @@ class Channel:
             res = self._put_locked(value, on_committed=on_committed)
         else:
             res = self._put_deferred_locked(target_loop, value, on_committed=on_committed)
-        if not cfut.done():
-            cfut.set_result(res)
+        cfut.set_result(res)
         return res
 
     def _release_receiver_no_lock(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -344,22 +340,12 @@ class Channel:
             self._receivers += 1
             self._loop = loop
             stopped_now = self._stop
-            if self._putback or (stopped_now and (not self._queue.empty() or self._deferred_puts)):
+            if self._putback or stopped_now or (self._queue.empty() and self._deferred_puts):
                 ready_item, has_ready = self._pop_ready_no_lock()
-                if has_ready:
-                    self._release_receiver_no_lock(loop)
-                    return ready_item
-            if not stopped_now and self._queue.empty() and self._deferred_puts:
-                item = self._deferred_puts.popleft()
                 self._release_receiver_no_lock(loop)
-                return item
+                return ready_item if has_ready else None
 
         try:
-            if stopped_now:
-                with self._op_lock:
-                    ready_item, has_ready = self._pop_ready_no_lock()
-                    return ready_item if has_ready else None
-
             get_task = asyncio.create_task(self._queue.get())
             stop_task = asyncio.create_task(self._stopped.wait())
             try:
