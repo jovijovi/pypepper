@@ -8,6 +8,8 @@ from pypepper.common import system
 from pypepper.common.config import config
 from pypepper.common.log import log
 from pypepper.common.tracing import shutdown as tracing_shutdown
+from pypepper.common.version import version
+from pypepper.helper.db import mongodb
 from pypepper.helper.db._sql import dispose_all_sql
 from pypepper.loader import loader
 from pypepper.network.http.sse.connection import connection_manager
@@ -62,6 +64,8 @@ def _reset_all_registries() -> None:
 
     config.reset()
     _reset_job_store_for_tests()
+    mongodb.close()
+    version.clear_cache()
 
     sse_security.reset()
 

@@ -12,3 +12,4 @@ CREATE TABLE IF NOT EXISTS scheduler_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_scheduler_jobs_channel_id ON scheduler_jobs (channel_id);
 CREATE INDEX IF NOT EXISTS idx_scheduler_jobs_channel_created_id ON scheduler_jobs (channel_id, created, id);
+CREATE INDEX IF NOT EXISTS idx_scheduler_jobs_created_id ON scheduler_jobs (created, id);

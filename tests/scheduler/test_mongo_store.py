@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
-from pypepper.scheduler.store.mongodb import LIST_INDEX_NAME, MongoJobStore
+from pypepper.scheduler.store.mongodb import GLOBAL_LIST_INDEX_NAME, LIST_INDEX_NAME, MongoJobStore
 
 
 def test_mongo_store_close_dispose_and_context_manager(monkeypatch):
@@ -20,9 +20,13 @@ def test_mongo_store_close_dispose_and_context_manager(monkeypatch):
 
     with MongoJobStore(uri="mongodb://u:p@localhost:27017/db", alias="ctx-alias") as store:
         assert store._get_collection() is fake_col
-        fake_col.create_index.assert_called_once_with(
-            [("channel_id", 1), ("created", 1), ("_id", 1)],
-            name=LIST_INDEX_NAME,
+        assert fake_col.create_index.call_count == 2
+        fake_col.create_index.assert_has_calls(
+            [
+                call([("channel_id", 1), ("created", 1), ("_id", 1)], name=LIST_INDEX_NAME),
+                call([("created", 1), ("_id", 1)], name=GLOBAL_LIST_INDEX_NAME),
+            ],
+            any_order=False,
         )
 
     assert disconnects == ["ctx-alias", "ctx-alias"]

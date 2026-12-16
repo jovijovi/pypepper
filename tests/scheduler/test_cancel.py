@@ -747,3 +747,122 @@ async def test_worker_atomic_cancel_beats_complete_and_fail_restore():
         assert job2.status == Status.CANCELLED.value
     finally:
         set_job_store(prev_store)
+
+
+def test_persist_snapshot_with_occ_refresh_syncs_version_when_durable_matches_desired():
+    from pypepper.scheduler.job import persist_snapshot_with_occ_refresh
+    from pypepper.scheduler.store import get_job_store
+
+    prev_store = get_job_store()
+    store = InMemoryJobStore()
+    set_job_store(store)
+    try:
+        job = Job(category="occ-sync", channel_id="occ-sync")
+        job.apply_event(events.INIT)
+        job.apply_event(events.SCHEDULE)
+        assert job.save() is True
+        cur = store.get(job.id)
+        assert cur is not None
+
+        # External writer advances durable snapshot to Completed @ version=4.
+        assert store.put(
+            JobRecord(
+                id=cur.id,
+                category=cur.category,
+                channel_id=cur.channel_id,
+                status=Status.IN_PROGRESS.value,
+                created=cur.created,
+                updated="2026-01-01T00:00:05Z",
+                workflow_count=0,
+                version=1,
+            )
+        )
+        assert store.put(
+            JobRecord(
+                id=cur.id,
+                category=cur.category,
+                channel_id=cur.channel_id,
+                status=Status.COMPLETED.value,
+                created=cur.created,
+                updated="2026-01-01T00:00:08Z",
+                workflow_count=0,
+                version=2,
+            )
+        )
+        assert store.put(
+            JobRecord(
+                id=cur.id,
+                category=cur.category,
+                channel_id=cur.channel_id,
+                status=Status.COMPLETED.value,
+                created=cur.created,
+                updated="2026-01-01T00:00:09Z",
+                workflow_count=0,
+                version=3,
+            )
+        )
+
+        # Local handle advances FSM -> Completed with stale version=1.
+        job.apply_event(events.RUN)
+        job.apply_event(events.COMPLETE)
+        assert job.version == 1
+
+        # persist_snapshot_with_occ_refresh sees durable already holds Completed -> returns True and syncs version=4.
+        assert persist_snapshot_with_occ_refresh(job) is True
+        assert job.version == 4
+        assert job.updated == "2026-01-01T00:00:09Z"
+        assert job._persisted is True
+
+        # Subsequent same-status update now succeeds using synced version=4.
+        assert job.save() is True
+        assert job.version == 5
+    finally:
+        set_job_store(prev_store)
+
+
+def test_persist_snapshot_with_occ_refresh_skips_version_sync_if_job_transitioned():
+    from pypepper.scheduler.job import persist_snapshot_with_occ_refresh
+    from pypepper.scheduler.store import get_job_store
+
+    prev_store = get_job_store()
+    store = InMemoryJobStore()
+    set_job_store(store)
+    try:
+        job = Job(category="occ-race", channel_id="occ-race")
+        job.apply_event(events.INIT)
+        job.apply_event(events.SCHEDULE)
+        assert job.save() is True
+        cur = store.get(job.id)
+        assert cur is not None
+
+        # External writer advances durable snapshot to InProgress @ version=2.
+        assert store.put(
+            JobRecord(
+                id=cur.id,
+                category=cur.category,
+                channel_id=cur.channel_id,
+                status=Status.IN_PROGRESS.value,
+                created=cur.created,
+                updated="2026-01-01T00:00:05Z",
+                workflow_count=0,
+                version=1,
+            )
+        )
+        job.apply_event(events.RUN)
+        assert job.version == 1
+
+        orig_get = store.get
+
+        def racing_get(job_id: str) -> JobRecord | None:
+            rec = orig_get(job_id)
+            if rec is not None and not job.is_cancelled():
+                job.apply_event(events.CANCEL)
+            return rec
+
+        store.get = racing_get  # type: ignore[method-assign]
+        # Durable is InProgress (matches desired_status before lock), while local job transitioned to Cancelled.
+        assert persist_snapshot_with_occ_refresh(job) is True
+        assert job._current_status() == Status.CANCELLED.value
+        assert job.version == 1
+    finally:
+        set_job_store(prev_store)

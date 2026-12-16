@@ -85,10 +85,14 @@ def _format_host(host: str) -> str:
     return host
 
 
-def _validate_port(port: int) -> int:
+def validate_port(port: int) -> int:
+    """Validate that ``port`` is a non-boolean integer in the TCP port range ``1..65535``."""
     if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
         raise ValueError(f"invalid port: {port!r}")
     return port
+
+
+_validate_port = validate_port
 
 
 def _build_sql_uri(
@@ -104,7 +108,7 @@ def _build_sql_uri(
     user = _quote_component(username, "username")
     pwd = _quote_component(password, "password")
     formatted_host = _format_host(host)
-    valid_port = _validate_port(port)
+    valid_port = validate_port(port)
     _validate_no_control_chars(db, "db")
     if not db:
         raise ValueError("invalid db")

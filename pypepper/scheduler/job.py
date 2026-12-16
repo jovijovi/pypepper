@@ -44,11 +44,12 @@ def persist_snapshot_with_occ_refresh(job: Job, *, max_attempts: int = _DISPATCH
     """
     Persist ``job`` with bounded OCC version refresh when ``save()`` is skipped.
 
-    Returns ``True`` if ``save()`` succeeded or if the store already holds the
-    job's current lifecycle status. Retries with the durable ``version`` as the
-    expected OCC baseline without mutating ``job.version`` or ``job._persisted``
-    until ``store.put()`` returns ``True``. Raises ``RuntimeError`` when a
-    distinct terminal or unrecoverable skip prevents persisting.
+    Returns ``True`` if ``save()`` succeeded, or if the durable store already
+    holds the job's desired lifecycle status (in which case ``job.version``,
+    ``job.updated``, and ``job._persisted`` are synced to that durable snapshot).
+    Otherwise retries using the durable ``version`` without mutating ``job``
+    until ``store.put()`` returns ``True``, raising ``RuntimeError`` on
+    terminal conflict or unrecoverable skips.
     """
     attempts = max(1, max_attempts)
     durable_status: str | None = None
@@ -72,6 +73,11 @@ def persist_snapshot_with_occ_refresh(job: Job, *, max_attempts: int = _DISPATCH
 
         durable_status = durable.status
         if durable.status == desired_status:
+            with job._lock:
+                if job._current_status() == durable.status:
+                    job.version = durable.version
+                    job.updated = durable.updated
+                    job._persisted = True
             return True
 
         if not put_applies(durable.status, desired_status):

@@ -39,22 +39,101 @@ class Channel:
         self._receivers = 0
         # Stores unconsumed popped items when a concurrent producer filled a bounded queue.
         self._putback: deque[Any] = deque()
+        # Tail buffer used for paused foreign loops without busy-polling or jumping ahead.
+        self._deferred_puts: deque[Any] = deque()
 
     @property
     def stop(self) -> bool:
         """True after :meth:`request_stop` (read-only; use ``request_stop()`` to stop)."""
         return self._stop
 
-    def _put_no_lock(self, value: Any) -> SendResult:
+    def _total_queued_no_lock(self) -> int:
+        return self._queue.qsize() + len(self._putback) + len(self._deferred_puts)
+
+    def _pop_ready_no_lock(self) -> tuple[Any, bool]:
+        if self._putback:
+            return self._putback.popleft(), True
+        try:
+            return self._queue.get_nowait(), True
+        except QueueEmpty:
+            pass
+        if self._deferred_puts:
+            return self._deferred_puts.popleft(), True
+        return None, False
+
+    def _flush_deferred(self) -> None:
+        running = _running_loop_or_none()
+        with self._op_lock:
+            queue_loop = getattr(self._queue, "_loop", None)
+            if queue_loop is not None and running is not None and queue_loop is not running:
+                return
+            while self._deferred_puts and (self._queue.maxsize <= 0 or not self._queue.full()):
+                self._queue.put_nowait(self._deferred_puts[0])
+                self._deferred_puts.popleft()
+
+    def _check_enqueue_no_lock(self) -> SendResult | None:
         if self._stop:
             return SEND_STOPPED
-        if self._queue.maxsize > 0 and (self._queue.qsize() + len(self._putback)) >= self._queue.maxsize:
+        if self._queue.maxsize > 0 and self._total_queued_no_lock() >= self._queue.maxsize:
             return SEND_FULL
-        try:
-            self._queue.put_nowait(value)
+        return None
+
+    def _put_no_lock(self, value: Any) -> SendResult:
+        rejected = self._check_enqueue_no_lock()
+        if rejected is not None:
+            return rejected
+        queue_loop = getattr(self._queue, "_loop", None)
+        if self._deferred_puts or (queue_loop is not None and queue_loop.is_closed()):
+            self._deferred_puts.append(value)
             return SEND_OK
-        except QueueFull:
-            return SEND_FULL
+        self._queue.put_nowait(value)
+        return SEND_OK
+
+    def _put_deferred_no_lock(
+        self,
+        target_loop: asyncio.AbstractEventLoop,
+        value: Any,
+        *,
+        on_committed: Callable[[], None] | None = None,
+    ) -> SendResult:
+        rejected = self._check_enqueue_no_lock()
+        if rejected is not None:
+            return rejected
+        self._deferred_puts.append(value)
+        if on_committed is not None:
+            on_committed()
+        with contextlib.suppress(RuntimeError):
+            target_loop.call_soon_threadsafe(self._flush_deferred)
+        return SEND_OK
+
+    def _finish_unrunning_foreign_put(
+        self,
+        target_loop: asyncio.AbstractEventLoop,
+        value: Any,
+        cfut: Future[SendResult],
+        on_committed: Callable[[], None] | None = None,
+    ) -> SendResult:
+        if target_loop.is_closed():
+            res = self._put_locked(value, on_committed=on_committed)
+        else:
+            res = self._put_deferred_locked(target_loop, value, on_committed=on_committed)
+        cfut.set_result(res)
+        return res
+
+    def _release_receiver_no_lock(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._receivers -= 1
+        if self._receivers == 0 and self._loop is loop:
+            self._loop = None
+
+    def _put_deferred_locked(
+        self,
+        target_loop: asyncio.AbstractEventLoop,
+        value: Any,
+        *,
+        on_committed: Callable[[], None] | None = None,
+    ) -> SendResult:
+        with self._op_lock:
+            return self._put_deferred_no_lock(target_loop, value, on_committed=on_committed)
 
     def _put_locked(self, value: Any, *, on_committed: Callable[[], None] | None = None) -> SendResult:
         with self._op_lock:
@@ -68,6 +147,26 @@ class Channel:
         if target_loop is not None and target_loop is not caller_loop and not target_loop.is_closed():
             return target_loop
         return None
+
+    def _rebind_for_loop_locked(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Migrate loop-bound AsyncIO primitives when reusing a Channel sequentially."""
+        queue_loop = getattr(self._queue, "_loop", None)
+        stopped_loop = getattr(self._stopped, "_loop", None)
+        if (queue_loop is not None and queue_loop is not loop) or (
+            stopped_loop is not None and stopped_loop is not loop
+        ):
+            old_queue = self._queue
+            new_queue: Queue[Any] = Queue(old_queue.maxsize)
+            while True:
+                try:
+                    new_queue.put_nowait(old_queue.get_nowait())
+                except QueueEmpty:
+                    break
+            self._queue = new_queue
+            new_stopped = asyncio.Event()
+            if self._stop:
+                new_stopped.set()
+            self._stopped = new_stopped
 
     def _enqueue_or_foreign_loop(
         self,
@@ -84,6 +183,8 @@ class Channel:
                 return SEND_STOPPED
             target_loop = self._foreign_loop_locked(caller_loop)
             if target_loop is not None:
+                if not target_loop.is_running():
+                    return self._put_deferred_no_lock(target_loop, value, on_committed=on_committed)
                 return target_loop
             res = self._put_no_lock(value)
             if res == SEND_OK and on_committed is not None:
@@ -168,12 +269,9 @@ class Channel:
                 await asyncio.wait({fut}, timeout=0.05)
                 if fut.done():
                     break
-                if target_loop.is_closed():
+                if target_loop.is_closed() or not target_loop.is_running():
                     if try_claim():
-                        res = self._put_locked(value, on_committed=on_committed)
-                        if not cfut.done():
-                            cfut.set_result(res)
-                        return res
+                        return self._finish_unrunning_foreign_put(target_loop, value, cfut, on_committed=on_committed)
                     return await fut
             return await fut
         except BaseException:
@@ -209,12 +307,9 @@ class Channel:
             try:
                 return cfut.result(timeout=0.05)
             except FuturesTimeoutError:
-                if target_loop.is_closed():
+                if target_loop.is_closed() or not target_loop.is_running():
                     if try_claim():
-                        res = self._put_locked(value)
-                        if not cfut.done():
-                            cfut.set_result(res)
-                        return res
+                        return self._finish_unrunning_foreign_put(target_loop, value, cfut)
                     return cfut.result()
 
     async def receive(self) -> Any | None:
@@ -236,23 +331,21 @@ class Channel:
         """
         loop = asyncio.get_running_loop()
         with self._op_lock:
+            if self._loop is not None and self._loop is not loop:
+                if self._receivers > 0 and not self._loop.is_closed():
+                    raise RuntimeError("Channel cannot receive concurrently on multiple active event loops")
+                self._receivers = 0
+                self._loop = None
+            self._rebind_for_loop_locked(loop)
             self._receivers += 1
             self._loop = loop
             stopped_now = self._stop
-            if self._putback:
-                item = self._putback.popleft()
-                self._receivers -= 1
-                if self._receivers == 0 and self._loop is loop:
-                    self._loop = None
-                return item
+            if self._putback or stopped_now or (self._queue.empty() and self._deferred_puts):
+                ready_item, has_ready = self._pop_ready_no_lock()
+                self._release_receiver_no_lock(loop)
+                return ready_item if has_ready else None
 
         try:
-            if stopped_now:
-                try:
-                    return self._queue.get_nowait()
-                except QueueEmpty:
-                    return None
-
             get_task = asyncio.create_task(self._queue.get())
             stop_task = asyncio.create_task(self._stopped.wait())
             try:
@@ -287,19 +380,15 @@ class Channel:
             if get_task.done() and not get_task.cancelled():
                 return get_task.result()
             if stop_task.done() and not stop_task.cancelled():
-                stop_task.exception()
+                stop_exc = stop_task.exception()
+                if stop_exc is not None:
+                    raise stop_exc
             with self._op_lock:
-                if self._putback:
-                    return self._putback.popleft()
-            try:
-                return self._queue.get_nowait()
-            except QueueEmpty:
-                return None
+                ready_item, has_ready = self._pop_ready_no_lock()
+                return ready_item if has_ready else None
         finally:
             with self._op_lock:
-                self._receivers -= 1
-                if self._receivers == 0 and self._loop is loop:
-                    self._loop = None
+                self._release_receiver_no_lock(loop)
 
     def request_stop(self) -> None:
         """Mark the channel stopped and wake a blocked ``receive()`` if needed."""
@@ -319,7 +408,7 @@ class Channel:
 
     def length(self) -> int:
         with self._op_lock:
-            return self._queue.qsize() + len(self._putback)
+            return self._total_queued_no_lock()
 
 
 def new(maxsize: int = 0) -> Channel:

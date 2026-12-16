@@ -1,5 +1,6 @@
 import pytest
 from sqlalchemy import Column, Integer, String, delete, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 from sqlalchemy.sql import functions
 
@@ -17,94 +18,65 @@ class Animals(Base):
     name = Column(String)
     color = Column(String)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Animals(id={self.id!r}, name={self.name!r}, color={self.color!r})"
 
 
-cat1 = Animals(
-    name="cat",
-    color="white",
-)
-
-cat2 = Animals(
-    name="cat",
-    color="black",
-)
-
-cat3 = Animals(
-    name="cat",
-    color="yellow",
-)
-
-
 def test_all():
-    # Connect
+    cat1 = Animals(name="cat", color="white")
+    cat2 = Animals(name="cat", color="black")
+    cat3 = Animals(name="cat", color="yellow")
+
     engine = mysql.connect(
         mysql.Config(
             uri="mysql+pymysql://root:example@localhost:3306/mock_pypepper?charset=utf8mb4",
         )
     )
     assert engine.closed is False
-
-    # Check engine status
-    ok = mysql.ping(engine)
-    assert ok is True
-
-    # Build a session factory
     session = sessionmaker(engine)
+    try:
+        assert mysql.ping(engine) is True
 
-    # Add cat1, cat2
-    with session() as session1, session1.begin():
-        # inner context calls session.commit(), if there were no exceptions
-        # outer context calls session.close()
-        session1.add_all([cat1, cat2])
-        stmt1 = select(Animals).where(Animals.color.in_(["black"]))
-        for cat in session1.scalars(stmt1):
-            print("Black cats=", cat)
+        with session() as cleanup_sess, cleanup_sess.begin():
+            cleanup_sess.execute(delete(Animals))
 
-    # Add cat3
-    with Session(engine) as session2:
-        # It is automatically closed at the end of the block,
-        # this is equivalent to calling the Session.close() method.
-        session2.add_all([cat3])
-        session2.commit()
-        stmt2 = select(Animals).where(Animals.color.in_(["yellow"]))
-        for cat in session2.scalars(stmt2):
-            print("Yellow cat=", cat)
+        with session() as session1, session1.begin():
+            session1.add_all([cat1, cat2])
+            blacks = list(session1.scalars(select(Animals).where(Animals.color.in_(["black"]))))
+            assert len(blacks) == 1
+            assert blacks[0].name == "cat"
 
-    # Update
-    with session() as session3, session3.begin():
-        session3.execute(update(Animals).filter_by(color="black").values(color="white"))
+        with Session(engine) as session2:
+            session2.add_all([cat3])
+            session2.commit()
+            yellows = list(session2.scalars(select(Animals).where(Animals.color.in_(["yellow"]))))
+            assert len(yellows) == 1
 
-    # Query
-    with session() as session4:
-        stmt = select(Animals).filter_by(color="white")
-        result = session4.scalars(stmt).all()
-        print("White cats=", result)
-        count = session4.scalars(select(functions.count(1)).select_from(Animals)).all()
-        print("Cats count=", count[0])
+        with session() as session3, session3.begin():
+            session3.execute(update(Animals).filter_by(color="black").values(color="white"))
 
-    # Delete
-    with session() as session5, session5.begin():
-        session5.execute(delete(Animals).filter_by(color="white"))
-        session5.delete(cat3)
-        session5.execute(delete(Animals).filter_by(color="yellow"))
-        session5.execute(delete(Animals).filter_by(color="white"))
+        with session() as session4:
+            whites = session4.scalars(select(Animals).filter_by(color="white")).all()
+            assert len(whites) == 2
+            count = session4.scalars(select(functions.count(1)).select_from(Animals)).all()
+            assert count == [3]
 
-    # Delete not present instance
-    with session() as session6:
-        session6.begin()
-        try:
-            session6.delete(cat2)
-            session6.commit()
-        except Exception as e:
+        with session() as session5, session5.begin():
+            session5.execute(delete(Animals).filter_by(color="white"))
+            session5.delete(cat3)
+            session5.execute(delete(Animals).filter_by(color="yellow"))
+
+        with session() as session6:
+            assert session6.scalars(select(functions.count(1)).select_from(Animals)).one() == 0
+            with pytest.raises(SQLAlchemyError):
+                session6.delete(cat2)
+                session6.commit()
             session6.rollback()
-            print("Excepted error=", e)
-        finally:
-            session6.close()
-
-    engine.close()
-    assert engine.closed is True
+    finally:
+        with session() as cleanup_sess, cleanup_sess.begin():
+            cleanup_sess.execute(delete(Animals))
+        engine.close()
+        assert engine.closed is True
 
 
 def test_connect():
@@ -116,13 +88,12 @@ def test_connect():
             db="mock_pypepper",
         )
     )
-    assert engine.closed is False
-
-    ok = mysql.ping(engine)
-    assert ok is True
-
-    engine.close()
-    assert engine.closed is True
+    try:
+        assert engine.closed is False
+        assert mysql.ping(engine) is True
+    finally:
+        engine.close()
+        assert engine.closed is True
 
 
 if __name__ == "__main__":

@@ -428,7 +428,7 @@ def test_db_store_list_pagination_and_sql_index(backend: str, uri: str):
             store.list(limit=-1)
 
         if isinstance(store, SqlJobStore):
-            from pypepper.scheduler.store.sql import LIST_INDEX_NAME
+            from pypepper.scheduler.store.sql import GLOBAL_LIST_INDEX_NAME, LIST_INDEX_NAME
 
             indexes = inspect(store._engine).get_indexes(TABLE_NAME)
             assert any(
@@ -440,14 +440,84 @@ def test_db_store_list_pagination_and_sql_index(backend: str, uri: str):
                 or list(idx.get("column_names") or []) == ["channel_id", "created", "id"]
                 for idx in indexes
             )
+            assert any(
+                idx.get("name") == GLOBAL_LIST_INDEX_NAME or list(idx.get("column_names") or []) == ["created", "id"]
+                for idx in indexes
+            )
         else:
+            from pypepper.scheduler.store.mongodb import (
+                GLOBAL_LIST_INDEX_NAME as MONGO_GLOBAL_LIST_INDEX_NAME,
+            )
             from pypepper.scheduler.store.mongodb import LIST_INDEX_NAME as MONGO_LIST_INDEX_NAME
             from pypepper.scheduler.store.mongodb import MongoJobStore
 
             if isinstance(store, MongoJobStore):
                 idx_info = store._get_collection().index_information()
                 assert MONGO_LIST_INDEX_NAME in idx_info
+                assert MONGO_GLOBAL_LIST_INDEX_NAME in idx_info
+
+        # Global list(channel_id=None) also orders deterministically by (created, id).
+        assert store.put(
+            JobRecord(
+                id=f"pg-{backend}-z",
+                category="page",
+                channel_id=f"ch-other-{backend}",
+                status=Status.SCHEDULED.value,
+                created="2026-01-01T00:00:00Z",
+                updated="2026-01-01T00:00:00Z",
+            )
+        )
+        assert [r.id for r in store.list()] == [
+            f"pg-{backend}-z",
+            f"pg-{backend}-a",
+            f"pg-{backend}-b",
+            f"pg-{backend}-c",
+        ]
     finally:
         store.clear()
         if isinstance(store, SqlJobStore):
             store.dispose()
+
+
+@pytest.mark.parametrize(("backend", "uri"), _BACKENDS)
+def test_db_concurrent_first_insert_same_job_id_no_deadlock(backend: str, uri: str):
+    """Concurrent first-inserts on the same job_id must not deadlock (MySQL REPEATABLE READ gap lock)."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = configure_job_store(backend, uri=uri)
+    store.clear()
+    try:
+        workers = 12
+        for round_idx in range(6):
+            job_id = f"concurrent-{backend}-{round_idx}"
+            barrier = threading.Barrier(workers)
+            rec = JobRecord(
+                id=job_id,
+                category="race",
+                channel_id=f"ch-race-{backend}",
+                status=Status.SCHEDULED.value,
+                created="2026-01-01T00:00:00Z",
+                updated="2026-01-01T00:00:00Z",
+                workflow_count=1,
+                version=1,
+            )
+
+            def _put_once(b: threading.Barrier = barrier, r: JobRecord = rec) -> bool:
+                b.wait(timeout=10.0)
+                return store.put(r)
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                outcomes = list(pool.map(lambda _i: _put_once(), range(workers)))
+
+            assert outcomes.count(True) >= 1
+            durable = store.get(job_id)
+            assert durable is not None
+            assert durable.id == job_id
+            assert durable.status == Status.SCHEDULED.value
+            assert durable.version >= 1
+    finally:
+        store.clear()
+        dispose_fn = getattr(store, "dispose", None)
+        if callable(dispose_fn):
+            dispose_fn()

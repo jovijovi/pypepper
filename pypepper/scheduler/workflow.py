@@ -206,21 +206,26 @@ class Workflow(IWorkflow):
         if timeout <= 0:
             return cast(object | None, executor.execute(task, task.context))
 
+        placeholder: Future[object | None] = Future()
         with _inflight_lock:
             existing = _inflight.get(task.id)
             if existing is not None and not existing.done():
                 raise TimeoutError(
                     f"Task execute still running from a previous attempt: id={task.id}, name={task.name}"
                 )
-            if existing is not None and existing.done():
-                _inflight.pop(task.id, None)
-
-        future: Future[object | None] = _soft_timeout_pool().submit(executor.execute, task, task.context)
+            _inflight[task.id] = placeholder
 
         def _clear_inflight(fut: Future[object | None], task_id: str = task.id) -> None:
             with _inflight_lock:
-                if _inflight.get(task_id) is fut:
+                current = _inflight.get(task_id)
+                if current is fut or current is placeholder:
                     _inflight.pop(task_id, None)
+
+        try:
+            future: Future[object | None] = _soft_timeout_pool().submit(executor.execute, task, task.context)
+        except BaseException:
+            _clear_inflight(placeholder)
+            raise
 
         with _inflight_lock:
             _inflight[task.id] = future

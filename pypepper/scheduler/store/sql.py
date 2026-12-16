@@ -20,8 +20,9 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.mysql import LONGTEXT
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from pypepper.helper.db import mysql, postgres
 from pypepper.helper.db.uri import build_mysql_uri, build_postgres_uri
@@ -51,6 +52,12 @@ LIST_INDEX_NAME = "idx_scheduler_jobs_channel_created_id"
 _list_index = Index(
     LIST_INDEX_NAME,
     scheduler_jobs.c.channel_id,
+    scheduler_jobs.c.created,
+    scheduler_jobs.c.id,
+)
+GLOBAL_LIST_INDEX_NAME = "idx_scheduler_jobs_created_id"
+_global_list_index = Index(
+    GLOBAL_LIST_INDEX_NAME,
     scheduler_jobs.c.created,
     scheduler_jobs.c.id,
 )
@@ -150,31 +157,41 @@ def _row_to_record(row: Any) -> JobRecord:
     )
 
 
+def _ensure_index(engine: Engine, existing_indexes: list[Any], index_obj: Index, cols: list[str]) -> None:
+    has_idx = any(
+        idx.get("name") == index_obj.name or list(idx.get("column_names") or []) == cols for idx in existing_indexes
+    )
+    if not has_idx:
+        index_obj.create(engine, checkfirst=True)
+
+
+def _is_mysql_deadlock(exc: OperationalError) -> bool:
+    orig = getattr(exc, "orig", None)
+    args = getattr(orig, "args", ())
+    return bool(args and args[0] == 1213)
+
+
 def _ensure_schema(engine: Engine) -> None:
     _metadata.create_all(engine)
     inspector = inspect(engine)
     if TABLE_NAME not in inspector.get_table_names():
         return
-    names = {c["name"] for c in inspector.get_columns(TABLE_NAME)}
-    if "payload" not in names:
+    columns = inspector.get_columns(TABLE_NAME)
+    payload_col = next((c for c in columns if c["name"] == "payload"), None)
+    if payload_col is None:
         col_type = "LONGTEXT" if engine.dialect.name == "mysql" else "TEXT"
         with engine.begin() as conn:
             conn.execute(text(f"ALTER TABLE {TABLE_NAME} ADD COLUMN payload {col_type}"))
+    elif engine.dialect.name == "mysql":
+        col_type_name = str(payload_col.get("type") or "").split("(", 1)[0].strip().upper()
+        if col_type_name in {"TEXT", "TINYTEXT", "MEDIUMTEXT"}:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {TABLE_NAME} MODIFY COLUMN payload LONGTEXT NULL"))
 
     existing_indexes = inspector.get_indexes(TABLE_NAME)
-    has_channel_idx = any(
-        idx.get("name") == CHANNEL_INDEX_NAME or list(idx.get("column_names") or []) == ["channel_id"]
-        for idx in existing_indexes
-    )
-    if not has_channel_idx:
-        _channel_index.create(engine, checkfirst=True)
-
-    has_list_idx = any(
-        idx.get("name") == LIST_INDEX_NAME or list(idx.get("column_names") or []) == ["channel_id", "created", "id"]
-        for idx in existing_indexes
-    )
-    if not has_list_idx:
-        _list_index.create(engine, checkfirst=True)
+    _ensure_index(engine, existing_indexes, _channel_index, ["channel_id"])
+    _ensure_index(engine, existing_indexes, _list_index, ["channel_id", "created", "id"])
+    _ensure_index(engine, existing_indexes, _global_list_index, ["created", "id"])
 
 
 class SqlJobStore(IJobStore):
@@ -220,16 +237,37 @@ class SqlJobStore(IJobStore):
             "version": next_version,
             "payload": payload_json,
         }
-        with self._engine.begin() as conn:
-            if _update_if_allowed(conn, record.id, update_values, may_replace):
-                return True
+        if self._engine.dialect.name == "postgresql":
+            with self._engine.begin() as conn:
+                stmt = (
+                    pg_insert(scheduler_jobs)
+                    .values(**values)
+                    .on_conflict_do_update(
+                        index_elements=[scheduler_jobs.c.id],
+                        set_=update_values,
+                        where=may_replace,
+                    )
+                    .returning(scheduler_jobs.c.id)
+                )
+                return conn.execute(stmt).first() is not None
+
+        # Insert-first in an isolated transaction avoids MySQL InnoDB REPEATABLE READ
+        # X,GAP locks from UPDATE-before-INSERT, and closing the failed tx before UPDATE
+        # avoids S->X lock-conversion deadlocks on concurrent duplicate-key retries.
+        _attempt = 0
+        while True:
             try:
-                with conn.begin_nested():
-                    conn.execute(scheduler_jobs.insert().values(**values))
-                return True
-            except IntegrityError:
-                # Concurrent first-insert: savepoint rolled back; retry gated UPDATE.
-                return _update_if_allowed(conn, record.id, update_values, may_replace)
+                try:
+                    with self._engine.begin() as conn:
+                        conn.execute(scheduler_jobs.insert().values(**values))
+                    return True
+                except IntegrityError:
+                    with self._engine.begin() as conn:
+                        return _update_if_allowed(conn, record.id, update_values, may_replace)
+            except OperationalError as exc:
+                if not _is_mysql_deadlock(exc) or _attempt >= 2:
+                    raise
+                _attempt += 1
 
     def get(self, job_id: str) -> JobRecord | None:
         with self._engine.connect() as conn:
