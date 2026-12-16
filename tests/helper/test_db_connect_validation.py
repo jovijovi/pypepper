@@ -295,3 +295,119 @@ def test_validate_configured_uri_custom_backend_checks_control_chars():
     assert validate_configured_uri("sqlite", "sqlite:///app.db") == "sqlite:///app.db"
     with pytest.raises(ValueError, match="control character"):
         validate_configured_uri("sqlite", "sqlite:///app\n.db")
+
+
+def test_sql_pool_concurrent_race_factory_replacement_and_meta_cleanup():
+    import threading
+
+    from pypepper.helper.db import _sql
+
+    disposed_engines: list[str] = []
+
+    class _Engine:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def connect(self):
+            return _Conn(self)
+
+        def dispose(self) -> None:
+            disposed_engines.append(self.tag)
+
+    class _Conn:
+        def __init__(self, engine: _Engine) -> None:
+            self.engine = engine
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    barrier = threading.Barrier(2)
+
+    def racing_factory(uri: str, *args, **kwargs):
+        barrier.wait(timeout=2.0)
+        return _Engine(f"race-{threading.get_ident()}")
+
+    uri = "postgresql+psycopg://u:p@localhost/race_db"
+    conns: list[_Conn] = []
+    errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            conns.append(_sql.connect_sql("postgres", uri, racing_factory))  # type: ignore[arg-type]
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=_worker) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=2.0)
+        assert errors == []
+        assert len(conns) == 2
+        assert len(disposed_engines) == 1  # losing candidate engine is disposed cleanly
+
+        # Replacing with a different engine_factory evicts and disposes the stale cached engine.
+        def second_factory(u: str, *args, **kwargs):
+            return _Engine("second")
+
+        conn2 = _sql.connect_sql("postgres", uri, second_factory)  # type: ignore[arg-type]
+        assert conn2.engine.tag == "second"
+        assert len(disposed_engines) == 2
+
+        # Disposing by URI or backend when cache already evicted still purges _CONN_META cleanly.
+        _sql._ENGINE_CACHE.clear()
+        _sql.dispose_sql("postgres", uri)
+        assert _sql._CONN_META == {}
+
+        conn3 = _sql.connect_sql("postgres", uri, second_factory)  # type: ignore[arg-type]
+        assert id(conn3) in _sql._CONN_META
+        _sql._ENGINE_CACHE.clear()
+        _sql.dispose_sql("postgres")
+        assert _sql._CONN_META == {}
+    finally:
+        _sql.dispose_all_sql()
+
+
+def test_sql_close_non_weakref_proxy_checks_cross_backend_and_orphan_engine():
+    from pypepper.helper.db import _sql
+
+    class _NoWeakrefProxy:
+        __slots__ = ("engine", "closed")
+
+        def __init__(self, engine) -> None:
+            self.engine = engine
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _StandaloneEngine:
+        def __init__(self) -> None:
+            self.disposed = False
+
+        def connect(self):
+            return _NoWeakrefProxy(self)
+
+        def dispose(self) -> None:
+            self.disposed = True
+
+    try:
+        mysql_eng = _StandaloneEngine()
+        mysql_conn = _sql.connect_sql("mysql", "mysql+pymysql://u:p@localhost/nonwr", lambda *_a, **_k: mysql_eng)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="belongs to backend 'mysql'"):
+            _sql.close_sql("postgres", mysql_conn, dispose=True)
+        assert mysql_eng.disposed is False
+
+        orphan_eng = _StandaloneEngine()
+        orphan_conn = _NoWeakrefProxy(orphan_eng)
+        _sql.close_sql("postgres", orphan_conn, dispose=True)  # type: ignore[arg-type]
+        assert orphan_conn.closed is True
+        assert orphan_eng.disposed is True
+
+        no_engine_conn = _NoWeakrefProxy(None)
+        _sql.close_sql("postgres", no_engine_conn, dispose=True)  # type: ignore[arg-type]
+        assert no_engine_conn.closed is True
+    finally:
+        _sql.dispose_all_sql()

@@ -206,9 +206,29 @@ def test_pep562_packages_reject_unknown_attributes_in_mypy(tmp_path):
 
 
 def test_stdlib_missing_module_is_not_masked_as_missing_extra(monkeypatch):
+    import sys
+
     def _stdlib_boom(_name: str):
         raise ModuleNotFoundError("No module named 'sqlite3'", name="sqlite3")
 
     monkeypatch.setattr(importlib, "import_module", _stdlib_boom)
     with pytest.raises(ModuleNotFoundError, match="sqlite3"):
         _optional.load_optional_module("pypepper.helper.db.mysql", "sql")
+
+    def _anonymous_boom(_name: str):
+        raise ModuleNotFoundError("anonymous module error")
+
+    monkeypatch.setattr(importlib, "import_module", _anonymous_boom)
+    with pytest.raises(ModuleNotFoundError, match="anonymous module error"):
+        _optional.load_optional_module("pypepper.helper.db.mysql", "sql")
+
+    assert _optional._should_translate_missing(ModuleNotFoundError("x", name="")) is False
+
+    # Accessing a lazy export when package_name is absent from sys.modules skips caching cleanly.
+    monkeypatch.undo()
+    orphan_getter = _optional.make_lazy_getattr(
+        "pypepper._nonexistent_pkg_for_test",
+        {"mod_json": _optional.LazyExport("json", "all")},
+    )
+    assert "pypepper._nonexistent_pkg_for_test" not in sys.modules
+    assert orphan_getter("mod_json").__name__ == "json"

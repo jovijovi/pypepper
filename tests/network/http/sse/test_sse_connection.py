@@ -469,5 +469,26 @@ async def test_connect_and_broadcast_atomic_replay_ordering():
     await manager.disconnect("atomic-sub")
 
 
+def test_sse_config_value_reads_yml_and_handles_missing_or_errors(monkeypatch):
+    from types import SimpleNamespace
+
+    from pypepper.common.config import config
+    from pypepper.network.http.sse.connection import _sse_config_value
+
+    monkeypatch.setattr(config, "get_yml_config", lambda: None)
+    assert _sse_config_value("maxQueueSize", 500) == 500
+
+    monkeypatch.setattr(
+        config,
+        "get_yml_config",
+        lambda: SimpleNamespace(sse=SimpleNamespace(maxQueueSize=256)),
+    )
+    assert _sse_config_value("maxQueueSize", 500) == 256
+    assert _sse_config_value("missingField", 500) == 500
+
+    monkeypatch.setattr(config, "get_yml_config", lambda: SimpleNamespace())
+    assert _sse_config_value("maxQueueSize", 500) == 500
+
+
 if __name__ == "__main__":
     pytest.main()

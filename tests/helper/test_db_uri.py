@@ -187,3 +187,10 @@ def test_build_uri_ipv6_zone_and_space_query_encoding():
     )
     assert "[fe80::1%eth0]:5432" in uri
     assert "sslmode=verify%20full" in uri
+
+
+def test_build_uri_rejects_non_string_component_and_bracketed_ipv4():
+    with pytest.raises(ValueError, match="expected string"):
+        build_postgres_uri(username=123, password="p", host="localhost", port=5432, db="app")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="bracketed host must be IPv6"):
+        build_postgres_uri(username="u", password="p", host="[127.0.0.1]", port=5432, db="app")

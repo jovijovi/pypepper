@@ -327,3 +327,30 @@ def test_reset_shutdown_state_handles_none_previous_handler(monkeypatch):
     monkeypatch.setattr(signal, "signal", lambda *_args: (_ for _ in ()).throw(AssertionError("should skip None")))
     system.reset_shutdown_state()
     assert system._previous_handlers == {}
+
+
+def test_signal_safe_event_wait_fast_path_when_already_set():
+    evt = system._SignalSafeEvent()
+    evt.set()
+    assert evt.wait(timeout=1.0) is True
+
+
+def test_handle_signals_idempotent_and_preserves_original_handler_on_external_override():
+    def _custom_handler(*_args: object) -> None:
+        return None
+
+    orig_sigint = signal.getsignal(signal.SIGINT)
+    try:
+        system.handle_signals()
+        # Second call sees handler already installed (prev is handler).
+        system.handle_signals()
+        assert system._previous_handlers[signal.SIGINT] == orig_sigint
+
+        # External override followed by handle_signals must not clobber original handler.
+        signal.signal(signal.SIGINT, _custom_handler)
+        system.handle_signals()
+        assert system._previous_handlers[signal.SIGINT] == orig_sigint
+        assert signal.getsignal(signal.SIGINT) is system.handler
+    finally:
+        system.reset_shutdown_state()
+        assert signal.getsignal(signal.SIGINT) == orig_sigint
