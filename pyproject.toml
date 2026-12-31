@@ -87,12 +87,12 @@ dev = [
     # For standalone `pip` / `uv pip` installs, pass `-e . --group dev` so this resolves locally.
     "pypepper[all]",
     "build==1.6.1",
-    "coverage==7.18.0",
+    "coverage==7.18.1",
     # Starlette 1.6 TestClient requires httpx2; the httpx fallback warns.
     "httpx2>=2.18.1",
     "mkdocs-material>=9.8.2",
     "mkdocstrings[python]>=1.0.8",
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     "packaging==26.4",
     "pip~=26.3",
     "pip-audit==2.10.1",
