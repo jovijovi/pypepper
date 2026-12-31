@@ -17,14 +17,14 @@ dependencies = [
     "cachetools~=8.0.5",
     "cryptography~=51.0.1",
     "loguru~=0.8.0",
-    "python-box~=8.1.0",
+    "python-box>=8.1,<8.4",
     "pyyaml~=6.0.4",
 ]
 
 [project.optional-dependencies]
 http = [
-    "fastapi~=0.165.2",
-    "uvicorn~=0.56.0",
+    "fastapi>=0.165.2,<0.171.0",
+    "uvicorn>=0.56,<0.59",
 ]
 sql = [
     "sqlalchemy~=2.1.10",
